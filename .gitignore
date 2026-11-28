@@ -1,126 +1,105 @@
-# Python
-__pycache__/
-*.py[cod]
-*.egg-info/
-.pytest_cache/
-.ruff_cache/
-.venv/
-venv/
-*.log
+# 本机配置、凭据和用户数据
+.env
+.env.*
+*.env
+.envrc
+secrets*
+credentials*
+*_secret.json
+*_secrets.json
+*_credentials.json
+*.token
+.htpasswd
+_htpasswd
+*.pem
+*.key
+*.pfx
+*.p12
+*.crt
+*.cer
+*.jks
+*.keystore
+id_rsa*
+id_ed25519*
+config.json
+backup.json
+.ctrltrans/
+ctrltrans/
+.spike-profile/
+*.db
+*.db-*
+*.sqlite*
+*.mp3
 
-# 构建产物
-build/
-dist/
-dist_new/
-*.spec
-# CI 构建/发版引用的 spec 必须入库（*.spec 的例外）
-!CtrlTranslate.spec
-
-# 内部文档与开发状态（不入库，防止开发过程与内部信息泄漏）
-docs/
-TODO.md
-NOTES.md
-
-# IDE / 编辑器配置
+# IDE、代理工具与开发会话
 .idea/
 .vscode/
 .vs/
 *.code-workspace
 *.swp
-
-# AI 编码工具本地配置 / 会话状态（兜底，防误提交）
 .claude/
+.claude*
+.codex/
 .zcode/
 .zcodeignore
 .cursor/
 .windsurf/
 .agents/
 .continue/
+continue/
 .aider*
-CLAUDE.md
-AGENTS.md
-.claude*
-.v2c/
-.video_agent/
-
-# 项目内存档快照（大体积 zip 不入 git，见 archive/ 约定）
-archive/
-
-# 本地用户数据 / 运行时产物（真实数据只存 ~/.ctrltrans/）
-*.db
-*.sqlite*
-*.mp3
-ctrltrans/
-
-# 系统杂项
-Thumbs.db
-Desktop.ini
-.DS_Store
-@AutomationLog.txt
-
-# 敏感信息兜底：本地密钥/环境变量/私有配置一律不入库
-.env
-.env.*
-*.env
-secrets*
-*.pem
-*.key
-*.pfx
-*.p12
-config.json
-
-# spike 验证产物（含 DeepSeek 登录 cookie，绝不入库）
-.spike-profile/
-release_out/
-
-# ── 2026-10-27 统一范式补全（与 techdou 仓 .gitignore 标准对齐）──
-
-# ── 私密信息与密钥：绝不入库 ──
-credentials*
-*.token
-_htpasswd
-
-
-# ── 开发软件配置目录：本地工具状态不上传 ──
-.claude.json
-.codex/
 .gemini/
 .trae/
 .roo/
-continue/
 .aws/
 .ssh/
+.v2c/
+.video_agent/
+.github-bridge.json
+*-bridge.json
 
-
-# ── 内部文档与开发状态：不入版本控制，避免泄漏 ──
-# README.md / CHANGELOG.md / SKILL.md / references/ / evals/ 是仓库正式内容，保持跟踪
+# 内部文档、草稿和归档
+*.md
+!/README.md
+docs/
 drafts/
 notes/
 private/
 internal/
 dev/
 dev-notes/
+archive/
 .archive/
 .research/
-*.draft.md
-*.local.md
-*.wip.md
-DEVLOG.md
-STATUS.md
 
-
-# ── Node 前端产物 ──
+# Python、前端缓存、构建和发布目录
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.venv/
+venv/
+.coverage
+.coverage.*
+htmlcov/
 node_modules/
 .next/
 .nuxt/
 *.tsbuildinfo
+build/
+dist/
+dist_new/
+release_out/
+*.spec
+!/CtrlTranslate.spec
 
-
-# ── 系统与临时文件 ──
-desktop.ini
+# 本机日志、临时文件和系统元数据
+*.log
 *.tmp
 *~
-
-# ── 2026-10-27 补：本机工具状态与本机桥文件 ──
-.github-bridge.json
-*-bridge.json
+@AutomationLog.txt
+Thumbs.db
+[Dd]esktop.ini
+.DS_Store

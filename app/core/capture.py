@@ -23,6 +23,8 @@ import time
 
 from PySide6.QtCore import QObject, Signal
 
+from app.core.windows_hook import CLIPBOARD_COPY_TAG
+
 logger = logging.getLogger("ctrltrans.capture")
 
 CF_UNICODETEXT = 13
@@ -54,6 +56,18 @@ _user32.EnumClipboardFormats.restype = ctypes.c_uint
 _user32.EnumClipboardFormats.argtypes = [ctypes.c_uint]
 _user32.GetClipboardSequenceNumber.restype = ctypes.c_uint
 _user32.GetClipboardSequenceNumber.argtypes = []
+_user32.GetForegroundWindow.restype = wt.HWND
+_user32.GetWindowThreadProcessId.argtypes = [wt.HWND, wt.LPDWORD]
+_user32.CreateWindowExW.argtypes = [
+    wt.DWORD, wt.LPCWSTR, wt.LPCWSTR, wt.DWORD, ctypes.c_int, ctypes.c_int,
+    ctypes.c_int, ctypes.c_int, wt.HWND, wt.HMENU, wt.HINSTANCE, wt.LPVOID,
+]
+_user32.CreateWindowExW.restype = wt.HWND
+_user32.DestroyWindow.argtypes = [wt.HWND]
+_kernel32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
+_kernel32.OpenProcess.restype = wt.HANDLE
+_kernel32.QueryFullProcessImageNameW.argtypes = [wt.HANDLE, wt.DWORD, wt.LPWSTR, wt.LPDWORD]
+_kernel32.CloseHandle.argtypes = [wt.HANDLE]
 _kernel32.GlobalAlloc.restype = _HGLOBAL
 _kernel32.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
 _kernel32.GlobalLock.restype = _HGLOBAL
@@ -124,47 +138,50 @@ def uia_get_selection() -> str:
         # uiautomation 2.0.29 的模块级 API 是 GetFocusedControl（历史上这里
         # 误写成不存在的 GetFocusedElement，AttributeError 被吞导致 UIA 路径
         # 从未生效，所有取词都退化到剪贴板模拟）
-        el = auto.GetFocusedControl()
-        if el is None:
-            return ""
-        pattern = el.GetPattern(auto.PatternId.TextPattern)
-        if pattern is None:
-            return ""
-        ranges = pattern.GetSelection()
-        parts = []
-        for r in ranges:
-            try:
-                parts.append(r.GetText(-1))
-            except Exception:
-                pass
-        return "\n".join(p for p in parts if p)
+        with auto.UIAutomationInitializerInThread():
+            el = auto.GetFocusedControl()
+            if el is None:
+                return ""
+            pattern = el.GetPattern(auto.PatternId.TextPattern)
+            if pattern is None:
+                return ""
+            ranges = pattern.GetSelection()
+            parts = []
+            for r in ranges:
+                try:
+                    parts.append(r.GetText(-1))
+                except Exception:
+                    pass
+            return "\n".join(p for p in parts if p)
     except Exception:
         return ""
 
 
 # ---------------------------------------------------------------- 剪贴板工具
 
-def _open_clipboard(retries: int = 10, delay: float = 0.04) -> bool:
+def _open_clipboard(retries: int = 10, delay: float = 0.04, *, owner=None) -> bool:
     for _ in range(retries):
-        if _user32.OpenClipboard(None):
+        if _user32.OpenClipboard(owner):
             return True
         time.sleep(delay)
     return False
 
 
-def _save_clipboard() -> list[tuple[int, str | bytes]]:
-    """快照剪贴板白名单格式。返回 [(fmt, data)]；文本 str、其余 bytes。"""
+def _save_clipboard() -> list[tuple[int, str | bytes]] | None:
+    """None 表示现有内容无法保存。空列表表示剪贴板原本为空。"""
     saved: list[tuple[int, str | bytes]] = []
     skipped = 0
     if not _open_clipboard():
-        return saved
+        return None
     try:
         fmt = _user32.EnumClipboardFormats(0)
+        had_data = bool(fmt)
         while fmt:
             if fmt in SNAPSHOT_FORMATS:
                 data = _read_format(fmt)
-                if data is not None:
-                    saved.append((fmt, data))
+                if data is None:
+                    return None
+                saved.append((fmt, data))
             else:
                 skipped += 1
             fmt = _user32.EnumClipboardFormats(fmt)
@@ -173,7 +190,7 @@ def _save_clipboard() -> list[tuple[int, str | bytes]]:
     if skipped:
         logger.debug("clipboard snapshot: %d formats kept, %d skipped (non-whitelist)",
                      len(saved), skipped)
-    return saved
+    return saved if saved or not had_data else None
 
 
 def _read_format(fmt: int) -> str | bytes | None:
@@ -195,36 +212,45 @@ def _read_format(fmt: int) -> str | bytes | None:
         _kernel32.GlobalUnlock(h)
 
 
-def _restore_clipboard(saved: list[tuple[int, str | bytes]]) -> None:
-    if not saved:
-        # 保存阶段失败时宁可保留剪贴板现状（可能是刚复制的新内容），
-        # 也不能 EmptyClipboard 把用户数据清掉
-        logger.warning("skip restore: clipboard snapshot was empty")
+def _restore_clipboard(saved: list[tuple[int, str | bytes]], expected_seq: int) -> None:
+    # EmptyClipboard transfers ownership to this HWND. A NULL owner cannot write data.
+    owner = _user32.CreateWindowExW(0, "STATIC", None, 0, 0, 0, 0, 0, None, None, None, None)
+    if not owner:
+        logger.warning("clipboard restore: could not create owner window")
         return
-    if not _open_clipboard():
-        return
+    handles = {}
     try:
-        _user32.EmptyClipboard()
         for fmt, data in saved:
-            if isinstance(data, str):
-                payload = data.encode("utf-16-le") + b"\x00\x00"
-            else:
-                payload = data
-            h = _kernel32.GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, len(payload))
-            if not h:
-                continue
-            ptr = _kernel32.GlobalLock(h)
+            payload = data.encode("utf-16-le") + b"\x00\x00" if isinstance(data, str) else data
+            handle = _kernel32.GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, len(payload))
+            if not handle:
+                return
+            handles[fmt] = handle
+            ptr = _kernel32.GlobalLock(handle)
             if not ptr:
-                _kernel32.GlobalFree(h)
-                continue
+                return
             try:
                 ctypes.memmove(ptr, payload, len(payload))
             finally:
-                _kernel32.GlobalUnlock(h)
-            if not _user32.SetClipboardData(fmt, h):
-                _kernel32.GlobalFree(h)  # 系统未接管内存时必须自己释放，防全局堆泄漏
+                _kernel32.GlobalUnlock(handle)
+        if not _open_clipboard(owner=owner):
+            return
+        try:
+            if _user32.GetClipboardSequenceNumber() != expected_seq:
+                return  # A newer user copy takes precedence over our snapshot.
+            if not _user32.EmptyClipboard():
+                return
+            for fmt, handle in list(handles.items()):
+                if _user32.SetClipboardData(fmt, handle):
+                    del handles[fmt]  # Windows now owns the handle.
+                else:
+                    logger.warning("clipboard restore failed for format %s", fmt)
+        finally:
+            _user32.CloseClipboard()
     finally:
-        _user32.CloseClipboard()
+        for handle in handles.values():
+            _kernel32.GlobalFree(handle)
+        _user32.DestroyWindow(owner)
 
 
 def get_clipboard_text() -> str:
@@ -237,15 +263,11 @@ def get_clipboard_text() -> str:
         _user32.CloseClipboard()
 
 
-# 公开给其他模块复用（webai 贴图同样需要保存/恢复用户剪贴板）
-save_clipboard = _save_clipboard
-restore_clipboard = _restore_clipboard
-
-
 # ---------------------------------------------------------------- 模拟 Ctrl+C
 
 VK_CONTROL = 0x11
 KEYEVENTF_KEYUP = 0x0002
+_user32.keybd_event.argtypes = [wt.BYTE, wt.BYTE, wt.DWORD, ctypes.c_size_t]
 
 
 def send_ctrl_c() -> None:
@@ -255,28 +277,39 @@ def send_ctrl_c() -> None:
         (ord("C"), KEYEVENTF_KEYUP),
         (VK_CONTROL, KEYEVENTF_KEYUP),
     ):
-        _user32.keybd_event(vk, 0, flags, 0)
+        _user32.keybd_event(vk, 0, flags, CLIPBOARD_COPY_TAG)
         time.sleep(0.01)
 
 
-def clipboard_get_selection(wait_ms: int = 400) -> str:
-    """复制当前选中内容到剪贴板并取回，全程恢复剪贴板。"""
-    saved = _save_clipboard()
-    seq_before = _user32.GetClipboardSequenceNumber()
-    send_ctrl_c()
-    deadline = time.monotonic() + wait_ms / 1000.0
-    text = ""
+_copy_lock = threading.Lock()
+
+
+def clipboard_get_selection(wait_ms: int = 400, *, can_copy=lambda: True) -> str:
+    """模拟复制并保留用户在这段时间内的新剪贴板内容。"""
+    if not _copy_lock.acquire(blocking=False):
+        return ""
     try:
+        foreground = _user32.GetForegroundWindow()
+        before = _user32.GetClipboardSequenceNumber()
+        saved = _save_clipboard()
+        if saved is None or not can_copy() or _user32.GetForegroundWindow() != foreground:
+            return ""
+        if _user32.GetClipboardSequenceNumber() != before:
+            return ""
+        send_ctrl_c()
+        deadline = time.monotonic() + wait_ms / 1000.0
         while time.monotonic() < deadline:
-            if _user32.GetClipboardSequenceNumber() != seq_before:
-                time.sleep(0.05)  # 等目标程序写完
-                text = get_clipboard_text()
-                break
-            time.sleep(0.03)
+            copied = _user32.GetClipboardSequenceNumber()
+            if copied != before:
+                try:
+                    text = get_clipboard_text()
+                    return text if _user32.GetClipboardSequenceNumber() == copied else ""
+                finally:
+                    _restore_clipboard(saved, copied)
+            time.sleep(0.02)
+        return ""
     finally:
-        time.sleep(0.05)
-        _restore_clipboard(saved)
-    return text
+        _copy_lock.release()
 
 
 # ---------------------------------------------------------------- 对外服务
@@ -316,54 +349,69 @@ def get_foreground_app() -> str:
 class TextCaptureService(QObject):
     """取词服务。UIA/剪贴板调用放短命线程，避免 COM 初始化/阻塞卡主线程。"""
 
-    captured = Signal(str, str)   # (text, method)
-    failed = Signal(str)
+    captured = Signal(int, str, str)  # request id, text, method
+    failed = Signal(int, str)
 
     def __init__(self, cfg_getter, parent: QObject | None = None):
         super().__init__(parent)
         self._cfg_getter = cfg_getter
         self._busy = False
         self._busy_since = 0.0
+        self._request_id = 0
+        self._lock = threading.Lock()
 
-    def capture(self) -> None:
-        if self._busy:
-            age = time.monotonic() - self._busy_since
-            if age < CAPTURE_WATCHDOG_S:
-                logger.debug("capture skipped: busy (age %.1fs)", age)
-                return
-            # 挂死的旧线程无法打断（daemon 随进程去），复位旗标让功能自愈
-            logger.warning("capture watchdog: previous run stuck %.1fs, force-reset busy", age)
+    def capture(self) -> int | None:
+        with self._lock:
+            now = time.monotonic()
+            if self._busy:
+                age = now - self._busy_since
+                if age < CAPTURE_WATCHDOG_S:
+                    return None
+                logger.warning("capture watchdog: retiring request after %.1fs", age)
+            self._request_id += 1
+            request_id = self._request_id
+            self._busy = True
+            self._busy_since = now
+        threading.Thread(target=self._run, args=(request_id, _user32.GetForegroundWindow()), daemon=True).start()
+        return request_id
+
+    def cancel(self) -> None:
+        with self._lock:
+            self._request_id += 1
             self._busy = False
-        self._busy = True
-        self._busy_since = time.monotonic()
-        threading.Thread(target=self._run, daemon=True).start()
 
-    def _run(self) -> None:
+    def _is_active(self, request_id: int) -> bool:
+        with self._lock:
+            return request_id == self._request_id
+
+    def _run(self, request_id: int, foreground=None) -> None:
+        text, method = "", "clipboard"
         try:
+            if foreground and _user32.GetForegroundWindow() != foreground:
+                raise RuntimeError("取词期间前台窗口已切换")
             cfg = self._cfg_getter()
-            max_chars = int(cfg.get("translate", {}).get("max_chars", 3000))
-            method = "clipboard"
-            text = ""
-            logger.info("capture started (uia preferred=%s)",
-                        cfg.get("capture", {}).get("prefer_uia", True))
-            if cfg.get("capture", {}).get("prefer_uia", True):
+            capture_cfg = cfg.get("capture", {})
+            if capture_cfg.get("prefer_uia", True):
                 text = uia_get_selection()
-                logger.info("uia selection: %d chars", len(text))
                 if text:
                     method = "uia"
-            if not text:
-                wait_ms = int(cfg.get("capture", {}).get("clipboard_wait_ms", 400))
-                text = clipboard_get_selection(wait_ms)
-                logger.info("clipboard selection: %d chars", len(text))
-            text = clean_text(text, max_chars)
-            if text:
-                self.captured.emit(text, method)
-            else:
-                key = cfg.get("trigger", {}).get("key", "ctrl")
-                key_label = {"ctrl": "Ctrl", "alt": "Alt", "shift": "Shift"}.get(key, "Ctrl")
-                self.failed.emit(f"未取到选中文本（请先选中一段文字再双击 {key_label}）")
+            if not text and self._is_active(request_id):
+                wait_ms = int(capture_cfg.get("clipboard_wait_ms", 400))
+                text = clipboard_get_selection(wait_ms, can_copy=lambda: self._is_active(request_id))
+            if foreground and _user32.GetForegroundWindow() != foreground:
+                raise RuntimeError("取词期间前台窗口已切换")
+            text = clean_text(text, int(cfg.get("translate", {}).get("max_chars", 3000)))
+            key = cfg.get("trigger", {}).get("key", "ctrl").title()
+            message = f"未取到选中文本，请选中文字后再双击 {key}。"
         except Exception as e:
+            text = ""
             logger.exception("capture failed")
-            self.failed.emit(f"取词失败：{e}")
-        finally:
+            message = f"取词失败：{e}"
+        with self._lock:
+            if request_id != self._request_id:
+                return
             self._busy = False
+        if text:
+            self.captured.emit(request_id, text, method)
+        else:
+            self.failed.emit(request_id, message)

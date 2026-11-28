@@ -1,5 +1,5 @@
 @echo off
-rem CtrlTranslate build - single onedir variant (WebEngine included).
+rem CtrlTranslate build - onedir distribution.
 rem Optional: also builds Inno Setup installer when ISCC is on PATH.
 setlocal
 cd /d "%~dp0"

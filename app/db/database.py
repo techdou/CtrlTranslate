@@ -96,7 +96,7 @@ def add_history(source_text: str, translated: str, source_app: str = "", db_path
 
 
 def list_history(
-    limit: int = 200, offset: int = 0, search: str = "", source_app: str = "",
+    limit: int | None = 200, offset: int = 0, search: str = "", source_app: str = "",
     db_path: Path | None = None,
 ) -> list[dict[str, Any]]:
     sql = "SELECT * FROM history"
@@ -112,7 +112,7 @@ def list_history(
     if conds:
         sql += " WHERE " + " AND ".join(conds)
     sql += " ORDER BY id DESC LIMIT ? OFFSET ?"
-    args += [limit, offset]
+    args += [-1 if limit is None else limit, offset]
     with _conn(db_path) as conn:
         return [dict(r) for r in conn.execute(sql, args).fetchall()]
 
@@ -151,60 +151,76 @@ def import_history(rows: list[dict[str, Any]], db_path: Path | None = None) -> t
     """合并导入历史（显式保留 created_at）。按 (source_text, translated, created_at)
     去重——同一份快照恢复两次不会翻倍。返回 (导入数, 跳过数)。"""
     with _conn(db_path) as conn:
-        existing = {
-            (r["source_text"], r["translated"], r["created_at"])
-            for r in conn.execute(
-                "SELECT source_text, translated, created_at FROM history"
-            ).fetchall()
-        }
-        imported = skipped = 0
-        for r in rows:
-            key = (str(r.get("source_text") or ""), str(r.get("translated") or ""),
-                   str(r.get("created_at") or ""))
-            if not key[0] or key in existing:
-                skipped += 1
-                continue
-            conn.execute(
-                "INSERT INTO history (source_text, translated, source_app, created_at) "
-                "VALUES (?, ?, ?, ?)",
-                (key[0], key[1], str(r.get("source_app") or ""), key[2] or None),
-            )
-            existing.add(key)
-            imported += 1
-        return (imported, skipped)
+        return _import_history(conn, rows)
+
+
+def _import_history(conn: sqlite3.Connection, rows: list[dict[str, Any]]) -> tuple[int, int]:
+    existing = {
+        (r["source_text"], r["translated"], r["created_at"])
+        for r in conn.execute(
+            "SELECT source_text, translated, created_at FROM history"
+        ).fetchall()
+    }
+    imported = skipped = 0
+    for r in rows:
+        key = (str(r.get("source_text") or ""), str(r.get("translated") or ""),
+               str(r.get("created_at") or ""))
+        if not key[0] or key in existing:
+            skipped += 1
+            continue
+        conn.execute(
+            "INSERT INTO history (source_text, translated, source_app, created_at) "
+            "VALUES (?, ?, ?, ?)",
+            (key[0], key[1], str(r.get("source_app") or ""), key[2] or None),
+        )
+        existing.add(key)
+        imported += 1
+    return (imported, skipped)
 
 
 def import_vocabulary(rows: list[dict[str, Any]], db_path: Path | None = None) -> int:
     """合并导入生词本：新词按快照的 created_at 原样入库；已存在的词只在本地
     note/context 为空时补全，不动本地首次收藏时间。返回新增词数。"""
     with _conn(db_path) as conn:
-        existing = {
-            r["word"] for r in conn.execute("SELECT word FROM vocabulary").fetchall()
-        }
-        imported = 0
-        for r in rows:
-            word = str(r.get("word") or "").strip()
-            if not word:
-                continue
-            note = str(r.get("note") or "")
-            context = str(r.get("context") or "")
-            created_at = str(r.get("created_at") or "") or None
-            if word in existing:
-                conn.execute(
-                    "UPDATE vocabulary SET "
-                    "note = CASE WHEN note = '' AND ? != '' THEN ? ELSE note END, "
-                    "context = CASE WHEN context = '' AND ? != '' THEN ? ELSE context END "
-                    "WHERE word = ?",
-                    (note, note, context, context, word),
-                )
-                continue
+        return _import_vocabulary(conn, rows)
+
+
+def _import_vocabulary(conn: sqlite3.Connection, rows: list[dict[str, Any]]) -> int:
+    existing = {
+        r["word"] for r in conn.execute("SELECT word FROM vocabulary").fetchall()
+    }
+    imported = 0
+    for r in rows:
+        word = str(r.get("word") or "").strip()
+        if not word:
+            continue
+        note = str(r.get("note") or "")
+        context = str(r.get("context") or "")
+        created_at = str(r.get("created_at") or "") or None
+        if word in existing:
             conn.execute(
-                "INSERT INTO vocabulary (word, note, context, created_at) VALUES (?, ?, ?, ?)",
-                (word, note, context, created_at),
+                "UPDATE vocabulary SET "
+                "note = CASE WHEN note = '' AND ? != '' THEN ? ELSE note END, "
+                "context = CASE WHEN context = '' AND ? != '' THEN ? ELSE context END "
+                "WHERE word = ?",
+                (note, note, context, context, word),
             )
-            existing.add(word)
-            imported += 1
-        return imported
+            continue
+        conn.execute(
+            "INSERT INTO vocabulary (word, note, context, created_at) VALUES (?, ?, ?, ?)",
+            (word, note, context, created_at),
+        )
+        existing.add(word)
+        imported += 1
+    return imported
+
+
+def import_snapshot_rows(history: list[dict], vocabulary: list[dict], db_path: Path | None = None):
+    with _conn(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        imported_h, skipped_h = _import_history(conn, history)
+        imported_v = _import_vocabulary(conn, vocabulary)
+    return imported_h, skipped_h, imported_v
 
 
 # ---------- 翻译缓存 ----------

@@ -1,10 +1,9 @@
-; CtrlTranslate Inno Setup 安装器（单一完整版，含 WebEngine 网页模式）
+; CtrlTranslate Inno Setup 安装器
 ;
 ; 构建（在仓库根目录）：
 ;   iscc /DAppVersion=1.6.0 installer\installer.iss   → dist\installer\CtrlTranslate-Setup-1.6.0.exe
 ;
-; 网页版引擎是应用内模式开关（托盘「启用网页版引擎」），不再拆 lite/Web
-; 双变体。配置/数据统一在 ~/.ctrltrans，覆盖升级不丢登录态与历史。
+; 应用的设置与数据位于 ~/.ctrltrans。
 ;
 ; 中文语言文件（ChineseSimplified.isl）不在 Inno 官方捆绑清单里——存在则
 ; 自动启用，不存在回退英文（CI 与本地行为一致，不因语言文件缺失而挂构建）。
@@ -16,7 +15,9 @@
 
 #define AppName "CtrlTranslate"
 #define AppExeName "CtrlTranslate.exe"
+#ifndef SourceRoot
 #define SourceRoot "..\dist\CtrlTranslate"
+#endif
 #define AppId "{{7A1C4E92-5B3D-4E8F-9C2A-1D6B8E5F4A73}"
 
 [Setup]
@@ -30,14 +31,17 @@ AppUpdatesURL=https://github.com/techdou/CtrlTranslate/releases
 DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}
 UninstallDisplayName={#AppName}
-; 升级安装：程序在托盘运行时覆盖文件会失败——提示用户先退出（程序数据不受影响）
-CloseApplications=no
+CloseApplications=yes
+RestartApplications=no
 OutputDir=..\dist\installer
 OutputBaseFilename={#AppName}-Setup-{#AppVersion}
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
 PrivilegesRequired=admin
+PrivilegesRequiredOverridesAllowed=commandline
+SetupIconFile=..\assets\icon.ico
+VersionInfoVersion={#AppVersion}.0
 ArchitecturesInstallIn64BitMode=x64compatible
 DisableProgramGroupPage=yes
 MinVersion=10.0
@@ -54,6 +58,14 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Files]
 Source: "{#SourceRoot}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+
+[InstallDelete]
+Type: files; Name: "{app}\_internal\PySide6\Qt6WebEngine*.dll"
+Type: files; Name: "{app}\_internal\PySide6\QtWebEngine*.pyd"
+Type: files; Name: "{app}\_internal\PySide6\QtWebEngineProcess.exe"
+Type: files; Name: "{app}\_internal\PySide6\resources\qtwebengine*.pak"
+Type: files; Name: "{app}\_internal\PySide6\resources\icudtl.dat"
+Type: files; Name: "{app}\_internal\PySide6\translations\qtwebengine_locales\*.pak"
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"

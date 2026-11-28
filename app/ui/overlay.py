@@ -11,10 +11,12 @@ from __future__ import annotations
 
 import logging
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QRect, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, QRect, Qt, Signal
 from PySide6.QtGui import QColor, QCursor, QImage, QPainter, QPixmap, QPen
 from PySide6.QtWidgets import QApplication, QWidget
 
+from app.core.hotkey import keyboard_event
+from app.core.windows_hook import WH_KEYBOARD_LL, WindowsHook
 from app.ui.motion import animate
 from app.ui.theme import MOTION, palette
 
@@ -81,12 +83,9 @@ class _ScreenMask(QWidget):
         self._shot = shot  # 触发瞬间的全屏快照（物理像素），也是最终裁剪源
         self._origin: QPoint | None = None
         self._selection = QRect()  # 本窗口 local 坐标
-        # 提示胶囊（"按住框选 · Esc 取消"）：驻留片刻后淡出，开始框选立即退场
+        # 提示保留到开始框选，误点后恢复。
         self._hint_opacity = 1.0
         self._hint_anim = None
-        self._hint_timer = QTimer(self)  # 挂在 mask 上，mask 销毁 timer 跟着销
-        self._hint_timer.setSingleShot(True)
-        self._hint_timer.timeout.connect(self.fade_hint)
         # 新建选区角标微弹（1.35→1.0 落笔感）
         self._corner_scale = 1.0
         self._corner_anim = None
@@ -114,7 +113,9 @@ class _ScreenMask(QWidget):
         super().closeEvent(event)
 
     def mousePressEvent(self, event) -> None:
-        if event.button() == Qt.MouseButton.LeftButton:
+        if event.button() == Qt.MouseButton.RightButton:
+            self._overlay.cancel()
+        elif event.button() == Qt.MouseButton.LeftButton:
             self._origin = event.position().toPoint()
             self._selection = QRect(self._origin, self._origin)
             self.fade_hint()  # 开始框选，提示胶囊立即退场
@@ -152,10 +153,16 @@ class _ScreenMask(QWidget):
     def mouseReleaseEvent(self, event) -> None:
         if event.button() != Qt.MouseButton.LeftButton or self._origin is None:
             return
-        rect = self._selection.normalized()
+        self.mouseMoveEvent(event)
+        rect = self._selection
         self._origin = None
         if rect.width() < MIN_SELECT_PX or rect.height() < MIN_SELECT_PX:
-            self._overlay.cancel()  # 误触/单击 → 取消
+            self._selection = QRect()
+            if self._hint_anim is not None:
+                self._hint_anim.stop()
+                self._hint_anim = None
+            self._hint_opacity = 1.0
+            self.update()
             return
         self._overlay._finish_selection(self, rect)
 
@@ -181,7 +188,7 @@ class _ScreenMask(QWidget):
 
     def _draw_hint(self, p: QPainter) -> None:
         """顶部居中的操作提示胶囊：告诉首次使用者怎么完成/取消，不打扰熟练用户。"""
-        text = "按住左键框选 · Esc 取消"
+        text = self._overlay.hint
         font = p.font()
         font.setPixelSize(13)
         p.setFont(font)
@@ -235,12 +242,17 @@ class ScreenshotOverlay(QObject):
 
     selected = Signal(bytes)   # PNG bytes（已缩放）
     cancelled = Signal()
+    failed = Signal(str)
     _esc_global = Signal()     # keyboard 钩子线程发现的 Esc（排队回主线程）
 
-    def __init__(self, parent: QObject | None = None):
+    def __init__(self, kind: str = "translate", parent: QObject | None = None):
         super().__init__(parent)
+        action = "解释" if kind == "term" else "翻译"
+        self.hint = f"拖动框选 · 松手{action} · Esc / 右键取消"
+        self.selection_area: QRect | None = None
         self._masks: list[_ScreenMask] = []
         self._done = False
+        self._esc_hook = None
 
     def eventFilter(self, obj, event) -> bool:
         """全局 Esc 兜底：遮罩 activateWindow 可能被 Windows 前台锁定拒绝
@@ -253,53 +265,37 @@ class ScreenshotOverlay(QObject):
         return False
 
     def show(self) -> None:
-        screens = QApplication.screens()
-        if not screens:  # 理论上不会发生
-            self.cancel()
-            return
-        for screen in screens:
-            # 触发瞬间先抓快照：既作遮罩铺底又作最终裁剪源——若等选完再抓，
-            # 遮罩自己还在屏上，会把压暗层一起拍进图里
+        screenshots = []
+        for screen in QApplication.screens():
             shot = screen.grabWindow(0)
             if shot.isNull():
-                logger.error("screen grab failed: %s", screen.name())
-                self.cancel()
-                return
+                logger.warning("screen grab failed: %s", screen.name())
+            else:
+                screenshots.append((screen, shot))
+        if not screenshots:
+            self._done = True
+            self.failed.emit("当前屏幕无法截图，请检查显示器连接后重试。")
+            return
+        for screen, shot in screenshots:
             mask = _ScreenMask(screen, shot, self)
-            # 快速淡入给"入场感"，80ms 上限不耽误截图手感；句柄挂 mask 防止被 GC 中断
-            mask.setWindowOpacity(0.0)
             mask.show()
-            mask._fade_in = animate(
-                mask.setWindowOpacity, 0.0, 1.0, MOTION["dur_mask_in"], "OutQuad")
-            mask._hint_timer.start(1800)  # 提示胶囊驻留后自动淡出
             self._masks.append(mask)
         # 键盘焦点给鼠标所在屏的遮罩，Esc 才有人接（焦点被前台锁定拒绝时
         # 由 qApp 事件过滤器 + 全局键盘钩子兜底，见 eventFilter/_on_global_key）
-        target = QApplication.screenAt(QCursor.pos()) or screens[0]
+        target = QApplication.screenAt(QCursor.pos()) or screenshots[0][0]
         for mask in self._masks:
             if mask._screen is target:
                 mask.activateWindow()
                 break
         QApplication.instance().installEventFilter(self)
-        # 真·全局 Esc 兜底：焦点不在本应用（前台锁定拒绝 activate）时 Esc
-        # 不进 Qt 事件循环，过滤器看不到——借 keyboard 库的低级钩子直接
-        # 监听物理 Esc（注入的 Esc 无 ALTDOWN 干扰，不会被库过滤）
-        self._esc_hook = None
-        try:
-            import keyboard
+        self._esc_global.connect(self.cancel, Qt.ConnectionType.QueuedConnection)
+        if QApplication.platformName() == "windows":
+            self._esc_hook = WindowsHook(WH_KEYBOARD_LL, self._on_global_key)
+            self._esc_hook.start()
 
-            self._esc_hook = keyboard.hook(self._on_global_key, suppress=False)
-        except Exception:
-            logger.warning("global esc fallback unavailable (keyboard hook failed)")
-        self._esc_global.connect(self.cancel)
-
-    def _on_global_key(self, event) -> None:
-        """keyboard 钩子线程回调：只识别 Esc down，经信号排队回主线程取消。"""
-        try:
-            if event.event_type == "down" and (getattr(event, "name", "") or "").lower() == "esc":
-                self._esc_global.emit()
-        except Exception:
-            pass
+    def _on_global_key(self, message: int, address: int) -> None:
+        if keyboard_event(message, address) == (0x1B, True):
+            self._esc_global.emit()
 
     def cancel(self) -> None:
         if self._done:
@@ -322,26 +318,25 @@ class ScreenshotOverlay(QObject):
                 dpr, image.width(), image.height(),
             )
             part = downscale(image.copy(px, py, pw, ph))
+            data = png_bytes(part)
+            if not data:
+                raise ValueError("PNG encoding failed")
+            self.selection_area = QRect(mask.mapToGlobal(local_rect.topLeft()), local_rect.size())
             self._close_all()
-            self.selected.emit(png_bytes(part))
+            self.selected.emit(data)
         except Exception:
             logger.exception("screenshot selection failed")
             self._close_all()
-            self.cancelled.emit()
+            self.failed.emit("截图处理失败，请重新框选。")
 
     def _close_all(self) -> None:
         QApplication.instance().removeEventFilter(self)
-        if getattr(self, "_esc_hook", None) is not None:
-            try:
-                import keyboard
-
-                keyboard.unhook(self._esc_hook)
-            except Exception:
-                pass
+        if self._esc_hook is not None:
+            self._esc_hook.stop()
             self._esc_hook = None
         for mask in self._masks:
             # 在途动画全部先停：否则回调打在已删除的 C++ 对象上刷 RuntimeError
-            for attr in ("_fade_in", "_hint_anim", "_corner_anim"):
+            for attr in ("_hint_anim", "_corner_anim"):
                 anim = getattr(mask, attr, None)
                 if anim is not None:
                     anim.stop()

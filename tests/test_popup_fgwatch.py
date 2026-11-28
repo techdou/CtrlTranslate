@@ -50,8 +50,7 @@ def popup(qapp, monkeypatch):
     monkeypatch.setattr(mod, "_fg_pid",
                         lambda hwnd: os.getpid() if hwnd == SELF_WIN
                         else os.getpid() + 1)
-    p = TranslatePopup(lambda: DEFAULT_CONFIG, tts=_FakeTts(),
-                       translator=None)
+    p = TranslatePopup(lambda: DEFAULT_CONFIG, tts=_FakeTts())
     p.close_calls: list[int] = []
     monkeypatch.setattr(p, "close_animated",
                         lambda: p.close_calls.append(1))
@@ -155,3 +154,39 @@ def test_close_animated_idempotent_while_fading(popup):
     assert anim is not None
     real_close(p)                 # 第二次：应短路
     assert p._close_anim is anim, "fade was restarted (not idempotent)"
+
+
+def test_outside_mouse_press_closes_with_unchanged_foreground(popup, qapp, monkeypatch):
+    import ctypes
+    from ctypes import wintypes
+
+    from app.ui import popup as mod
+
+    p, _ = popup
+    p._native_id = SELF_WIN
+    point = wintypes.POINT(100, 100)
+    monkeypatch.setattr(mod._user32, "WindowFromPoint", lambda _: FOREIGN, raising=False)
+    monkeypatch.setattr(mod._user32, "GetAncestor", lambda hwnd, _: hwnd, raising=False)
+    p._on_mouse_event(0x0201, ctypes.addressof(point))
+    qapp.processEvents()
+    assert p.close_calls == [1]
+    p._pinned = True
+    p._on_mouse_event(0x0201, ctypes.addressof(point))
+    qapp.processEvents()
+    assert p.close_calls == [1]
+
+
+def test_popup_child_mouse_press_is_inside(popup, qapp, monkeypatch):
+    import ctypes
+    from ctypes import wintypes
+
+    from app.ui import popup as mod
+
+    p, _ = popup
+    p._native_id = SELF_WIN
+    point = wintypes.POINT(100, 100)
+    monkeypatch.setattr(mod._user32, "WindowFromPoint", lambda _: 301, raising=False)
+    monkeypatch.setattr(mod._user32, "GetAncestor", lambda *_: SELF_WIN, raising=False)
+    p._on_mouse_event(0x0201, ctypes.addressof(point))
+    qapp.processEvents()
+    assert p.close_calls == []

@@ -1,212 +1,90 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="zh-CN">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>CtrlTranslate — 双击 Ctrl，划词即译</title>
-<meta name="description" content="Windows 桌面划词翻译工具：选中文字，双击 Ctrl，弹窗流式翻译；图片文字 Alt+Q 截图即译。大模型翻译、网页版免费额度引擎、术语表、生词本、语音播报、WebDAV 备份。">
-<style>
-  * { margin: 0; padding: 0; box-sizing: border-box; }
-  html { scroll-behavior: smooth; }
-  body {
-    font-family: "Segoe UI", "Microsoft YaHei", -apple-system, sans-serif;
-    background: #F6F5F1; color: #26272B; line-height: 1.7;
-  }
-  a { color: #0F766E; }
-  .wrap { max-width: 960px; margin: 0 auto; padding: 0 24px; }
-
-  /* 顶栏 */
-  header {
-    position: sticky; top: 0; z-index: 10;
-    background: rgba(246,245,241,.92); backdrop-filter: blur(8px);
-    border-bottom: 1px solid #DFDED8;
-  }
-  .nav { display: flex; align-items: center; justify-content: space-between; padding: 14px 24px; max-width: 960px; margin: 0 auto; }
-  .brand { font-weight: 700; font-size: 18px; color: #26272B; text-decoration: none; }
-  .brand span { color: #0F766E; }
-  .nav-right { display: flex; gap: 20px; align-items: center; }
-  .nav-right a { text-decoration: none; font-size: 14px; color: #66676F; }
-  .nav-right a:hover { color: #0F766E; }
-  .btn {
-    display: inline-block; background: #0F766E; color: #fff !important;
-    padding: 8px 18px; border-radius: 8px; font-weight: 600; font-size: 14px;
-    text-decoration: none; transition: background .15s;
-  }
-  .btn:hover { background: #0D5F59; }
-
-  /* hero */
-  .hero { padding: 72px 0 48px; text-align: center; }
-  .hero h1 { font-size: 40px; font-weight: 800; letter-spacing: -0.5px; line-height: 1.3; }
-  .hero .sub { font-size: 18px; color: #66676F; margin: 16px auto 0; max-width: 560px; }
-  .flow { display: flex; justify-content: center; align-items: center; gap: 14px; margin: 36px 0; flex-wrap: wrap; }
-  .flow .step { background: #fff; border: 1px solid #DFDED8; border-radius: 10px; padding: 10px 18px; font-size: 15px; }
-  .flow .step b { color: #0F766E; }
-  .flow .arrow { color: #9A9AA3; font-size: 18px; }
-  .cta { display: flex; gap: 16px; justify-content: center; align-items: center; flex-wrap: wrap; }
-  .btn-big { padding: 13px 30px; font-size: 16px; border-radius: 10px; }
-  .cta .meta { font-size: 13px; color: #9A9AA3; }
-
-  /* 截图 */
-  .shots { padding: 24px 0 64px; }
-  .shot-pair { display: flex; gap: 20px; justify-content: center; flex-wrap: wrap; }
-  .shot { text-align: center; }
-  .shot img {
-    max-width: 100%; width: 440px; border-radius: 12px; border: 1px solid #DFDED8;
-    box-shadow: 0 8px 24px rgba(38,39,43,.08);
-  }
-  .shot p { font-size: 13px; color: #9A9AA3; margin-top: 10px; }
-
-  /* 区块 */
-  section { padding: 56px 0; }
-  h2 { font-size: 26px; font-weight: 700; margin-bottom: 8px; }
-  .sec-sub { color: #66676F; margin-bottom: 32px; }
-
-  /* 功能：主次布局 */
-  .features { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 28px; }
-  .feature { background: #fff; border: 1px solid #DFDED8; border-radius: 12px; padding: 20px 22px; }
-  .feature.wide { grid-column: span 2; }
-  .feature h3 { font-size: 16px; margin-bottom: 6px; }
-  .feature p { font-size: 14px; color: #66676F; }
-
-  /* 设置/生词本 */
-  .duo { display: flex; gap: 20px; flex-wrap: wrap; justify-content: center; }
-  .duo .shot img { width: 460px; }
-
-  /* 下载区 */
-  .download { text-align: center; background: #fff; border-top: 1px solid #DFDED8; border-bottom: 1px solid #DFDED8; }
-  .download .meta { font-size: 13px; color: #9A9AA3; margin-top: 14px; }
-  .download .alt { margin-top: 22px; font-size: 14px; color: #66676F; }
-
-  footer { padding: 32px 0 48px; text-align: center; font-size: 13px; color: #9A9AA3; }
-
-  @media (max-width: 640px) {
-    .hero h1 { font-size: 30px; }
-    .features { grid-template-columns: 1fr; }
-    .feature.wide { grid-column: span 1; }
-  }
-</style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="CtrlTranslate 是 Windows 桌面翻译工具。双击 Ctrl 翻译所选文字，Alt+Q 框选截图即译。">
+  <meta name="theme-color" content="#f5f7f3">
+  <link rel="icon" href="icon.png" type="image/png">
+  <link rel="stylesheet" href="styles.css">
+  <title>CtrlTranslate · 双击 Ctrl，划词即译</title>
 </head>
 <body>
+  <header class="topbar">
+    <nav class="wrap nav" aria-label="主导航">
+      <a class="brand" href="./"><img src="icon.png" width="34" height="34" alt="">CtrlTranslate</a>
+      <div class="nav-links">
+        <a href="#start">使用方法</a>
+        <a href="https://github.com/techdou/CtrlTranslate" class="source-link">GitHub</a>
+        <a href="#download" class="nav-download">下载</a>
+      </div>
+    </nav>
+  </header>
 
-<header>
-  <div class="nav">
-    <a class="brand" href="#">Ctrl<span>Translate</span></a>
-    <div class="nav-right">
-      <a href="#features">功能</a>
-      <a href="https://github.com/techdou/CtrlTranslate">GitHub</a>
-      <a class="btn" href="https://github.com/techdou/CtrlTranslate/releases/latest/download/CtrlTranslate.exe">下载</a>
-    </div>
-  </div>
-</header>
+  <main>
+    <section class="hero wrap" aria-labelledby="hero-title">
+      <div class="hero-copy">
+        <p class="platform">Windows 10 / 11 <span aria-hidden="true"></span> v1.7.0</p>
+        <h1 id="hero-title">选中文字，<br>双击 <em>Ctrl</em> 即译</h1>
+        <p class="intro">在看文献、网页或 PDF 时，译文就出现在手边。遇到图片里的文字，按 Alt+Q 框选，松手即译。</p>
+        <div class="actions" id="download">
+          <a class="button primary" href="https://github.com/techdou/CtrlTranslate/releases/download/v1.7.0/CtrlTranslate-Setup-1.7.0.exe">下载 Windows 安装包 <span aria-hidden="true">↓</span></a>
+          <a class="button secondary" href="https://github.com/techdou/CtrlTranslate/releases/download/v1.7.0/CtrlTranslate-Portable-1.7.0.zip">便携版 ZIP <span aria-hidden="true">↗</span></a>
+        </div>
+        <p class="requirement">使用 OpenAI 兼容 API，首次启动后填写 API Key。</p>
+      </div>
 
-<div class="hero wrap">
-  <h1>双击 Ctrl，划词即译</h1>
-  <p class="sub">读英文文献和网页时的桌面翻译工具——大模型流式翻译，带术语表、生词本、语音播报；图片文字 Alt+Q 截图即译，生词历史可备份到坚果云。</p>
-  <div class="flow">
-    <div class="step">选中一段英文</div>
-    <div class="arrow">→</div>
-    <div class="step"><b>快速双击 Ctrl</b></div>
-    <div class="arrow">→</div>
-    <div class="step">弹窗流式出译文</div>
-  </div>
-  <div class="cta">
-    <a class="btn btn-big" href="https://github.com/techdou/CtrlTranslate/releases/latest">前往下载</a>
-    <span class="meta">v1.6.0 · Windows 10/11 · 安装包（Setup.exe）或便携版 zip · 内置 API 与网页版双引擎</span>
-  </div>
-</div>
+      <figure class="demo" aria-label="划词翻译示例">
+        <div class="reading-page" aria-hidden="true">
+          <p class="paper-title">Optimization</p>
+          <p><mark>The gradient descent algorithm</mark> minimizes the loss function iteratively by computing first-order derivatives.</p>
+        </div>
+        <div class="shortcut" aria-hidden="true"><kbd>Ctrl</kbd><span>× 2</span></div>
+        <img class="demo-popup" src="screenshots/popup_light_done.png" fetchpriority="high" alt="CtrlTranslate 弹窗显示梯度下降段落的中文译文和可收藏的术语">
+      </figure>
+    </section>
 
-<div class="shots wrap">
-  <div class="shot-pair">
-    <div class="shot">
-      <img src="screenshots/popup_light_done.png" alt="浅色主题翻译弹窗">
-      <p>浅色主题 · 学习模式（译文 + 术语表）</p>
-    </div>
-    <div class="shot">
-      <img src="screenshots/popup_dark_done.png" alt="深色主题翻译弹窗">
-      <p>深色主题 · 同一弹窗</p>
-    </div>
-  </div>
-</div>
+    <section class="features wrap" aria-label="截图翻译与学习工具">
+      <article class="feature screenshot-feature">
+        <div class="feature-copy">
+          <kbd>Alt + Q</kbd>
+          <h2>框一块屏幕，松手即译</h2>
+          <p>扫描件、图片和视频里的文字都能框选。弹窗先显示识别进度，再把原文和译文放在同一个面板。</p>
+        </div>
+        <div class="ocr-demo"><img src="screenshots/ocr_light_done.png" loading="lazy" alt="截图翻译完成时，弹窗同时显示截图原文和译文"></div>
+      </article>
 
-<section id="features">
-  <div class="wrap">
-    <h2>核心功能</h2>
-    <p class="sec-sub">为「读文献、查术语、攒生词」这条路做的取舍，其余功能都往后站。</p>
-    <div class="features">
-      <div class="feature wide">
-        <h3>双击 Ctrl 触发，与快捷键不冲突</h3>
-        <p>全局键盘钩子 + 状态机判定，和 Ctrl+C / Ctrl+V 等组合键互不干扰。判定间隔可调，触发键可换 Alt / Shift，也可整体停用。</p>
+      <article class="feature library-feature">
+        <div class="feature-copy">
+          <h2>读过的术语，留在生词本</h2>
+          <p>学习模式会附上术语解释。点星号收藏，之后可以搜索、回看，或导出 CSV 给 Anki。</p>
+        </div>
+        <div class="library-demo"><img src="screenshots/library_dark.png" loading="lazy" alt="CtrlTranslate 深色生词本，提供搜索和 CSV 导出"></div>
+      </article>
+    </section>
+
+    <section class="start wrap" id="start" aria-labelledby="start-title">
+      <div>
+        <h2 id="start-title">从安装到第一条译文</h2>
+        <ol class="steps">
+          <li><strong>启动 CtrlTranslate</strong>运行安装包，或解压便携版后打开 CtrlTranslate.exe。程序出现在系统托盘。</li>
+          <li><strong>配置翻译服务</strong>右键托盘图标，进入「设置 → 翻译服务」，填写 API Key 并测试连接。</li>
+          <li><strong>划词或框选</strong>选中文字后双击 Ctrl，或按 Alt+Q 截图。点弹窗外收起，想继续查看时可以钉住。</li>
+        </ol>
       </div>
-      <div class="feature">
-        <h3>大模型流式翻译</h3>
-        <p>OpenAI 兼容协议，内置智谱 GLM Flash（免费）、DeepSeek、硅基流动、OpenRouter、Gemini 预设；主服务失败自动切换备用服务重发。</p>
-      </div>
-      <div class="feature">
-        <h3>屏幕截图翻译（OCR）</h3>
-        <p>Alt+Q 框选屏幕任意区域，多模态大模型识别图内文字并翻译——PDF 扫描件、图片、视频字幕都能翻。GLM-4V-Flash 免费，复用翻译 Key。</p>
-      </div>
-      <div class="feature">
-        <h3>学习模式与术语解释</h3>
-        <p>译文附带专业术语对照，一键 ☆ 收藏进生词本；Alt+E 划词提问术语解释，主词与关联术语自动入库。六套提示词模板可自定义。</p>
-      </div>
-      <div class="feature">
-        <h3>生词本 + 翻译历史</h3>
-        <p>SQLite 本地存储，支持搜索、按来源应用筛选、导出 CSV（可直接导入 Anki），双击条目回看原文译文。</p>
-      </div>
-      <div class="feature">
-        <h3>语音播报与翻译缓存</h3>
-        <p>edge-tts 读原文 / 读译文（失败自动降级系统语音）；相同文本重复划词零请求零等待。</p>
-      </div>
-      <div class="feature">
-        <h3>不弄乱你的剪贴板</h3>
-        <p>优先 UI Automation 直读选中文字，不碰剪贴板；降级模拟复制时会完整保存并恢复剪贴板内容。</p>
-      </div>
-      <div class="feature">
-        <h3>WebDAV 备份</h3>
-        <p>翻译历史 + 生词本一键备份到坚果云 / Nextcloud / NAS；恢复为合并导入，只增不删，重复自动跳过。</p>
-      </div>
-      <div class="feature">
-        <h3>网页版引擎（免费额度）</h3>
-        <p>划词 / 截图可切换到内嵌网页版 AI（默认 DeepSeek，登录一次长期有效）：直接在站点页面看流式回复，完成后自动归档历史与生词本；托盘可开新会话、上传文档作上下文。需完整版构建。</p>
-      </div>
-      <div class="feature">
-        <h3>细节到位</h3>
-        <p>弹窗动效（淡入上浮 / 骨架屏呼吸 / 平滑生长）、真圆角浮层阴影、图标化按钮与设置页卡片分组、截图框选角标与尺寸、跟随鼠标、钉住防误关、深浅双主题、开机自启（免管理员）、单实例唤醒、内置代理设置、自动检查更新。</p>
+      <img class="settings-preview" src="screenshots/settings_light_p0.png" loading="lazy" alt="翻译服务设置页，包含供应商、模型、API Key 和测试连接">
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="wrap footer-inner">
+      <a class="brand" href="./"><img src="icon.png" width="30" height="30" alt="">CtrlTranslate</a>
+      <div class="footer-links">
+        <a href="https://github.com/techdou/CtrlTranslate#readme">文档</a>
+        <a href="https://github.com/techdou/CtrlTranslate/releases">发布记录</a>
+        <a href="https://github.com/techdou/CtrlTranslate/issues">问题反馈</a>
       </div>
     </div>
-  </div>
-</section>
-
-<section>
-  <div class="wrap">
-    <h2>设置与生词本</h2>
-    <p class="sec-sub">服务商、模型、Prompt、触发键、代理、TTS 音色，全在一处配置；生词本按来源可查。</p>
-    <div class="duo">
-      <div class="shot">
-        <img src="screenshots/settings_light_p0.png" alt="设置页（浅色）">
-        <p>设置 · 翻译服务</p>
-      </div>
-      <div class="shot">
-        <img src="screenshots/library_dark.png" alt="生词本（深色）">
-        <p>生词本与历史 · 深色</p>
-      </div>
-    </div>
-  </div>
-</section>
-
-<section class="download">
-  <div class="wrap">
-    <h2>开始使用</h2>
-    <p class="sec-sub">下载 exe 双击运行，程序常驻系统托盘（可能被折叠到托盘溢出区）。</p>
-    <a class="btn btn-big" href="https://github.com/techdou/CtrlTranslate/releases/latest/download/CtrlTranslate.exe">下载 CtrlTranslate.exe</a>
-    <p class="meta">首次使用需在 设置 → 翻译服务 填入 API Key（智谱 GLM Flash 免费）</p>
-    <p class="alt">也可以从源码运行：<code>pip install -r requirements.txt</code> 后执行 <code>python main.py</code>，详见 <a href="https://github.com/techdou/CtrlTranslate#readme">README</a>。</p>
-  </div>
-</section>
-
-<footer>
-  CtrlTranslate · <a href="https://github.com/techdou/CtrlTranslate">GitHub</a> · MIT License · 仅支持 Windows
-</footer>
-
+  </footer>
 </body>
 </html>

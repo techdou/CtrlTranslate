@@ -85,7 +85,6 @@ class SettingsDialog(QDialog):
             ("tts", "语音播报", "volume-2"),
             ("trigger", "触发与取词", "mouse-pointer-click"),
             ("popup", "弹窗外观", "palette"),
-            ("prompts", "提示词模板", "file-text"),
             ("data", "历史与数据", "database"),
             ("backup", "数据备份", "cloud-upload"),
         ]:
@@ -98,7 +97,6 @@ class SettingsDialog(QDialog):
         self.pages.addWidget(self._page_tts())
         self.pages.addWidget(self._page_trigger())
         self.pages.addWidget(self._page_popup())
-        self.pages.addWidget(self._page_prompts())
         self.pages.addWidget(self._page_data())
         self.pages.addWidget(self._page_backup())
 
@@ -360,25 +358,6 @@ class SettingsDialog(QDialog):
         net_card.addRow("代理地址", self.ed_proxy)
         net_card.addRow("", lbl_proxy_hint)
 
-        # ---- 网页版引擎（免费额度）：与"用哪个引擎翻译"同页，语义对齐 ----
-        webai = self.cfg.get("webai", {})
-        self.ck_webai = self._mk_toggle(webai.get("enabled", False))
-        self.ck_auto_terms = QCheckBox("自动把【术语】段收录进生词本（网页引擎回复 + 术语解释模式）")
-        self.ck_auto_terms.setChecked(webai.get("auto_terms", True))
-        self.sp_refresh_n = QSpinBox()
-        self.sp_refresh_n.setRange(1, 50)
-        self.sp_refresh_n.setValue(int(webai.get("instruction_refresh_n", 8)))
-        lbl_webai_hint = _hint("划词/截图改走内嵌网页版 DeepSeek，无需 API Key；"
-                               "首次使用会弹出网页窗口，登录一次长期有效，速度取决于网页服务。"
-                               "与 API 模式二选一，重试按钮跟随各自引擎。")
-        lbl_refresh_hint = _hint("同一指令连续翻译时只发原文防刷屏，每 N 条强制重注入一次"
-                                 "格式指令防长会话漂移；调大 = 页面更干净，调小 = 格式更稳。")
-        web_card = self._card(vbox, "网页版引擎（免费额度）")
-        web_card.addRow("启用", self.ck_webai)
-        web_card.addRow("", self.ck_auto_terms)
-        web_card.addRow("指令重注入间隔（条）", self.sp_refresh_n)
-        web_card.addRow("", lbl_refresh_hint)
-        web_card.addRow("", lbl_webai_hint)
         vbox.addStretch(1)
         return _scroll(page)
 
@@ -527,17 +506,18 @@ class SettingsDialog(QDialog):
 
         self.ed_ocr_hotkey = QLineEdit(format_hotkey(ocr.get("hotkey", "alt+q")))
         self.ed_ocr_hotkey.setPlaceholderText("如 Alt+Q（大小写随意）；留空 = 禁用热键（仍可从托盘菜单触发）")
-        lbl_ocr_hint = _hint("识别模型须支持图片输入；地址与 API Key 复用上方翻译服务。"
-                             "智谱 glm-4v-flash 免费，填了翻译 Key 即可直接用")
+        lbl_ocr_hint = _hint("识别模型须支持图片输入，地址与密钥沿用「翻译服务」。")
 
         # ---- 术语解释 ----
         term = self.cfg.get("term", {})
         self.ck_term = self._mk_toggle(term.get("enabled", True))
         self.ed_term_hotkey = QLineEdit(format_hotkey(term.get("hotkey", "alt+e")))
         self.ed_term_hotkey.setPlaceholderText("如 Alt+E（大小写随意）；留空 = 禁用热键（仍可从托盘菜单触发截图解释）")
-        lbl_term_hint = _hint("划词后按热键向引擎提问术语含义；未划到词自动转为框选截图。"
-                              "回答第一行是一句话通俗定义，连同关联术语自动进生词本"
-                              "（受翻译服务页「自动收录」开关控制）。提示词可在「提示词模板」页自定义。")
+        lbl_term_hint = _hint("选中文字后按热键可解释术语。取词失败时可框选截图。")
+        self.ck_auto_terms = self._mk_toggle(term.get("auto_archive", True))
+        self.ed_term_prompt = QPlainTextEdit(self.cfg.get("prompts", {}).get("term", ""))
+        self.ed_term_prompt.setPlaceholderText("留空使用默认提示词。{text} 代表原文")
+        self.ed_term_prompt.setFixedHeight(82)
 
         sel_card = self._card(vbox, "划词翻译")
         sel_card.addRow("启用", self.ck_hotkey)
@@ -553,7 +533,7 @@ class SettingsDialog(QDialog):
 
         ocr_card = self._card(vbox, "屏幕截图翻译（OCR）")
         ocr_card.addRow("启用", self.ck_ocr)
-        lbl_ocr_enable_hint = _hint("托盘菜单 + 热键框选屏幕区域，识别并翻译图内文字")
+        lbl_ocr_enable_hint = _hint("用托盘菜单或热键打开。拖动框选，松手即翻译。")
         ocr_card.addRow("", lbl_ocr_enable_hint)
         ocr_card.addRow("识别模型", self.cb_ocr_model)
         ocr_card.addRow("截图热键", self.ed_ocr_hotkey)
@@ -563,6 +543,8 @@ class SettingsDialog(QDialog):
         term_card.addRow("启用", self.ck_term)
         term_card.addRow("术语解释热键", self.ed_term_hotkey)
         term_card.addRow("", lbl_term_hint)
+        term_card.addRow("自动收入生词本", self.ck_auto_terms)
+        term_card.addRow("术语提示词", self.ed_term_prompt)
         vbox.addStretch(1)
         return _scroll(page)
 
@@ -605,45 +587,6 @@ class SettingsDialog(QDialog):
         vbox.addStretch(1)
         return _scroll(page)
 
-    def _page_prompts(self) -> QWidget:
-        """提示词模板：六套留空即用内置默认；{text} 占位符。
-
-        作用域：网页引擎全部 payload + 术语解释模式（两引擎）。
-        API 模式的划词/截图翻译自定义走翻译服务页的自定义 Prompt（system 覆盖，
-        语义不同故不合并——模板是 user 指令，custom_prompt 是 system）。"""
-        pr = self.cfg.setdefault("prompts", {})
-        vbox, page = self._page("提示词模板")
-
-        lbl_hint = _hint("留空 = 用内置默认模板；{text} 代表划词原文/识别出的文字。"
-                         "以下模板作用于：网页版引擎的全部请求 + 术语解释模式（两引擎通用）。"
-                         "API 模式的划词/截图翻译自定义在「翻译服务 → 自定义 Prompt」。")
-
-        self._prompt_edits: dict[str, QPlainTextEdit] = {}
-        form = self._card(vbox)
-
-        def _tpl(key: str, title: str, placeholder: str) -> None:
-            ed = QPlainTextEdit(pr.get(key, ""))
-            ed.setPlaceholderText(placeholder)
-            ed.setFixedHeight(88)
-            self._prompt_edits[key] = ed
-            form.addRow(title, ed)
-
-        form.addRow("", lbl_hint)
-        _tpl("translate_study", "划词翻译 · 学习（网页）",
-             "内置：请将下面的文字翻译成中文…含专业术语时在译文后另起「【术语】」段…{text}")
-        _tpl("translate_concise", "划词翻译 · 简洁（网页）",
-             "内置：请将下面的文字翻译成中文，只输出译文，不要解释。{text}")
-        _tpl("ocr_study", "截图翻译 · 学习（网页）",
-             "内置：识别图片中的文字并翻译成中文…若含专业术语另起「【术语】」段…")
-        _tpl("ocr_concise", "截图翻译 · 简洁（网页）",
-             "内置：识别图片中的文字并翻译成中文。只输出译文，不要解释。")
-        _tpl("term", "术语解释 · 划词",
-             "内置：请解释计算机科研领域的专业术语「{text}」…第一行一句话通俗定义…")
-        _tpl("ocr_term", "术语解释 · 截图",
-             "内置：识别图片中的专业术语并逐条通俗解释…最后汇总「【术语】」段…")
-        vbox.addStretch(1)
-        return _scroll(page)
-
     def _page_data(self) -> QWidget:
         g = self.cfg["general"]
         vbox, page = self._page("历史与数据")
@@ -660,7 +603,7 @@ class SettingsDialog(QDialog):
 
         card = self._card(vbox)
         card.addRow("保存历史", self.ck_history)
-        lbl_history_hint = _hint("关闭后划词翻译不再入库；生词本不受影响")
+        lbl_history_hint = _hint("关闭后暂停记录历史与翻译缓存。生词仍可收藏。")
         card.addRow("", lbl_history_hint)
         card.addRow("数据位置", self.btn_open_dir)
         card.addRow("翻译缓存", self.btn_clear_cache)
@@ -797,7 +740,7 @@ class SettingsDialog(QDialog):
         elif action == "backup":
             self.btn_wd_backup.setEnabled(True)
             self._set_result_label(self.lbl_wd_backup, msg, ok)
-        elif action == "restore_fetch":
+        elif action in ("restore_fetch", "restore_apply"):
             self.btn_wd_restore.setEnabled(True)
             self.btn_wd_restore.setText("从备份恢复…")
             self._set_result_label(self.lbl_wd_backup, msg, ok)
@@ -805,7 +748,7 @@ class SettingsDialog(QDialog):
     def _on_snapshot_ready(self, snap: dict) -> None:
         from PySide6.QtWidgets import QMessageBox
 
-        from app.core.backup import apply_snapshot, snapshot_summary
+        from app.core.backup import snapshot_summary
 
         self.btn_wd_restore.setEnabled(True)
         self.btn_wd_restore.setText("从备份恢复…")
@@ -815,17 +758,9 @@ class SettingsDialog(QDialog):
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
-        try:
-            stats = apply_snapshot(snap)
-        except Exception as e:
-            self._set_result_label(self.lbl_wd_backup, f"恢复失败：{e}", False)
-            return
-        self._set_result_label(
-            self.lbl_wd_backup,
-            f"已导入 {stats['history_imported']} 条历史、{stats['vocabulary_imported']} 个生词"
-            f"（跳过已有历史 {stats['history_skipped']} 条）",
-            True,
-        )
+        self.btn_wd_restore.setEnabled(False)
+        self.btn_wd_restore.setText("正在恢复…")
+        self._backup.restore_snapshot(snap)
 
     # ---------------------------------------------------------------- 行为
 
@@ -867,7 +802,7 @@ class SettingsDialog(QDialog):
             self.lbl_fb_test.setStyleSheet(f"color: {palette(self.cfg['popup']['theme'])['error']}")
             self.btn_fb_test.setEnabled(True)
 
-        self._translator.test_connection(ok, fail, endpoint=endpoint)
+        self._translator.test_connection(ok, fail, endpoint=endpoint, proxy=self.ed_proxy.text().strip())
 
     def _test_connection(self) -> None:
         # 用表单当前值测试（未保存的 Key/模型也要能测），与备用测试同一通道
@@ -889,7 +824,7 @@ class SettingsDialog(QDialog):
             self.lbl_test.setStyleSheet(f"color: {palette(self.cfg['popup']['theme'])['error']}")
             self.btn_test.setEnabled(True)
 
-        self._translator.test_connection(ok, fail, endpoint=endpoint)
+        self._translator.test_connection(ok, fail, endpoint=endpoint, proxy=self.ed_proxy.text().strip())
 
     def _open_data_dir(self) -> None:
         from PySide6.QtGui import QDesktopServices
@@ -948,14 +883,8 @@ class SettingsDialog(QDialog):
         t["enabled"] = self.ck_term.isChecked()
         t["hotkey"] = self.ed_term_hotkey.text().strip().lower()
 
-        w = cfg.setdefault("webai", {})
-        w["enabled"] = self.ck_webai.isChecked()
-        w["auto_terms"] = self.ck_auto_terms.isChecked()
-        w["instruction_refresh_n"] = self.sp_refresh_n.value()
-
-        pr = cfg.setdefault("prompts", {})
-        for key, ed in self._prompt_edits.items():
-            pr[key] = ed.toPlainText().strip()
+        t["auto_archive"] = self.ck_auto_terms.isChecked()
+        cfg.setdefault("prompts", {})["term"] = self.ed_term_prompt.toPlainText().strip()
 
         po = cfg["popup"]
         po["theme"] = self.cb_theme.currentData()
@@ -975,12 +904,13 @@ class SettingsDialog(QDialog):
         return cfg
 
     def _save(self) -> None:
-        cfg = self._collect_into(self.cfg)
-        self.config_saved.emit(copy.deepcopy(cfg))
-        # 短暂停留「已保存」再关闭：保存成功的确定性反馈，不靠对话框瞬消失去猜
+        cfg = self._collect_into(copy.deepcopy(self.cfg))
+        self.config_saved.emit(cfg)
+
+    def show_saved(self) -> None:
         self.btn_save.setText("✓ 已保存")
         self.btn_save.setEnabled(False)
-        QTimer.singleShot(300, self.accept)
+        QTimer.singleShot(300, self, self.accept)
 
     def _apply_theme(self) -> None:
         self.setStyleSheet(build_qss(palette(self.cfg["popup"]["theme"])))

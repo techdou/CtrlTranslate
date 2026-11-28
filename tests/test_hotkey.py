@@ -386,3 +386,15 @@ def test_simple_hotkey_signal_queued_to_receiver_thread(qapp):
         qapp.processEvents()
     assert len(sink.threads) == 1
     assert sink.threads[0] is main_thread  # 回调落在主线程
+
+
+def test_hotkey_skips_own_clipboard_input_and_accepts_accessibility_input():
+    import ctypes
+
+    from app.core.hotkey import _KeyboardInput, keyboard_event
+    from app.core.windows_hook import CLIPBOARD_COPY_TAG
+
+    event = _KeyboardInput(0x11, 0, 0x10, 0, CLIPBOARD_COPY_TAG)
+    assert keyboard_event(0x0100, ctypes.addressof(event)) is None
+    event.extra_info = 0
+    assert keyboard_event(0x0100, ctypes.addressof(event)) == (0x11, True)

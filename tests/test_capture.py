@@ -28,7 +28,7 @@ def make_service(monkeypatch, cfg=None):
     started = []
     monkeypatch.setattr(
         cap.threading, "Thread",
-        lambda target, daemon: types.SimpleNamespace(start=lambda: started.append(target)))
+        lambda target, args, daemon: types.SimpleNamespace(start=lambda: started.append((target, args))))
     return svc, started
 
 
@@ -102,8 +102,31 @@ def test_run_resets_busy_in_finally(monkeypatch):
     cfg = {"capture": {"prefer_uia": False}, "translate": {"max_chars": 100}}
     svc = cap.TextCaptureService(lambda: cfg)
     monkeypatch.setattr(cap, "uia_get_selection", lambda: "")
-    monkeypatch.setattr(cap, "clipboard_get_selection", lambda wait_ms=400: "hello")
+    monkeypatch.setattr(cap, "clipboard_get_selection", lambda wait_ms=400, **_: "hello")
     svc._busy = True
     svc._busy_since = time.monotonic()
-    svc._run()
+    svc._run(0)
     assert svc._busy is False
+
+
+def test_stale_capture_worker_never_resets_current_worker(monkeypatch):
+    svc, _ = make_service(monkeypatch)
+    svc._busy = True
+    svc._request_id = 2
+    svc._run(1)
+    assert svc._busy is True
+
+
+def test_stale_clipboard_snapshot_cannot_replace_new_copy(monkeypatch):
+    from app.core import capture as cap
+
+    emptied = []
+    monkeypatch.setattr(cap._user32, "CreateWindowExW", lambda *_: 123)
+    monkeypatch.setattr(cap._user32, "DestroyWindow", lambda _: None)
+    monkeypatch.setattr(cap._user32, "CloseClipboard", lambda: None)
+    monkeypatch.setattr(cap._user32, "GetClipboardSequenceNumber", lambda: 2)
+    monkeypatch.setattr(cap._user32, "EmptyClipboard", lambda: emptied.append(True))
+    handles = []
+    monkeypatch.setattr(cap, "_open_clipboard", lambda *, owner: handles.append(owner) or True)
+    cap._restore_clipboard([], expected_seq=1)
+    assert handles == [123] and emptied == []

@@ -2,11 +2,8 @@
 
 交互契约：
 - show_translation(source) 后由 Translator 信号驱动 on_chunk/on_done/on_error
-- Esc 关闭；点击其他应用自动关闭；「钉住」后不自动关
-  关窗双路：ApplicationDeactivate 失焦事件（快路）+ 前台窗口切换监视 _on_fg_tick
-  （兜底路）——热键弹出时 Windows 前台锁拒绝 activateWindow，应用从未激活，
-  失焦事件不会触发，首次点击外部只能靠前台监视捕获（见 _on_fg_tick 注释）
-- 按钮：读原文 / 读译文 / 收藏 / 复制 / 重试（关闭由 Esc 与失焦覆盖，不设按钮）
+- 点外或按 Esc 收起，钉住后可用关闭按钮。
+- 热键弹窗不抢焦点，Windows 鼠标按下事件可识别同一前台窗口内的外部点击。
 - 朗读中的按钮变为「停止」，再点即停
 - 错误态：错误文案进正文区（可选中复制），无关按钮隐藏
 动效契约（时长/曲线全部取 theme.MOTION 令牌，禁写裸数字）：
@@ -26,7 +23,7 @@ import os
 import sys
 from ctypes import wintypes
 
-from PySide6.QtCore import QEvent, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QCursor, QGuiApplication, QTextCursor, QTextOption
 from PySide6.QtWidgets import (
     QApplication,
@@ -52,10 +49,17 @@ logger = logging.getLogger("ctrltrans.popup")
 if sys.platform == "win32":
     _user32 = ctypes.windll.user32
     _user32.GetForegroundWindow.restype = wintypes.HWND
+    from app.core.windows_hook import WH_MOUSE_LL, WindowsHook
+
+    _user32.WindowFromPoint.argtypes = [wintypes.POINT]
+    _user32.WindowFromPoint.restype = wintypes.HWND
+    _user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+    _user32.GetAncestor.restype = wintypes.HWND
     _user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, wintypes.LPDWORD]
 else:
     _user32 = None
 
+MOUSE_DOWN_MESSAGES = {0x0201, 0x0204, 0x0207, 0x020B}
 SOURCE_PREVIEW_LIMIT = 120
 # 弹窗离锚点的偏移 + SHADOW.margin 一起构成视觉间距（此前无阴影边距时是 24）
 CURSOR_OFFSET = 12
@@ -81,19 +85,18 @@ def _derived_fs(fs: int) -> tuple[int, int]:
 
 
 class TranslatePopup(QWidget):
-    ocr_retry_requested = Signal()      # OCR 重试：截图 bytes 在 main 手里，交还重走截图链
-    engine_toggle_requested = Signal()  # 切换翻译引擎（API↔网页）：配置写入归 main 单入口
-    webai_continue_requested = Signal() # 「在网页中继续对话」：唤回站点窗口（网页模式专属）
-    webai_retry_requested = Signal()    # 网页模式重试：交还 main 重新装配（instruction/tag）
+    retry_requested = Signal(int, str)
+    settings_requested = Signal()
+    _outside_pressed = Signal(int)
 
-    def __init__(self, cfg_getter, tts, translator, parent: QWidget | None = None):
+    def __init__(self, cfg_getter, tts, parent: QWidget | None = None):
         super().__init__(parent)
         self._cfg_getter = cfg_getter
         self._tts = tts
-        self._translator = translator
         self._source = ""
         self._translated = ""
         self._task_id = -1
+        self._retry_task = -1
         self._pinned = False
         self._p = palette("dark")   # 当前主题令牌，_apply_style 刷新；方法内统一用它不再各自查
         self._fs = 14               # 当前正文字号，同上
@@ -108,9 +111,11 @@ class TranslatePopup(QWidget):
         self._loading_timer = QTimer(self)
         self._loading_timer.setInterval(400)
         self._loading_timer.timeout.connect(self._tick_loading)
+        self._loading_phase = "正在翻译"
         self._loading_dots = 0
         self._drag_pos = None
         self._dragged = False  # 用户手动拖过弹窗后，内容重排只改尺寸不再挪位置
+        self._selection_area: QRect | None = None
         self._anchor = None  # 本次展示的锚点（取词瞬间的鼠标位置），重排围绕它而非实时鼠标
         self._grow_timer = QTimer(self)
         self._grow_timer.setSingleShot(True)
@@ -136,10 +141,17 @@ class TranslatePopup(QWidget):
         self._fg_watch_timer = QTimer(self)
         self._fg_watch_timer.setInterval(FG_WATCH_MS)
         self._fg_watch_timer.timeout.connect(self._on_fg_tick)
-        self._fg_prev = 0  # 前台句柄基线：首个 tick 建立，之后仅句柄变化时判定
+        self._fg_prev = 0
+        self._dismiss_generation = 0
+        self._native_id = 0
+        self._mouse_hook = None
+        if _user32 is not None and QGuiApplication.platformName() == "windows":
+            self._mouse_hook = WindowsHook(WH_MOUSE_LL, self._on_mouse_event)
+        self._outside_pressed.connect(self._dismiss_outside, Qt.ConnectionType.QueuedConnection)
 
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
         self.setAttribute(Qt.WA_DeleteOnClose, False)
+        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
         # 透明窗口本体：QSS 圆角真正裁剪窗口形状，四周留 SHADOW.margin 给阴影绘制
         self.setAttribute(Qt.WA_TranslucentBackground, True)
 
@@ -183,6 +195,9 @@ class TranslatePopup(QWidget):
         self.source_label.setFrameShape(QTextBrowser.NoFrame)
         self.source_label.setReadOnly(True)
         head.addWidget(self.source_label, 1)
+        self._head_spacer = QWidget()
+        self._head_spacer.hide()
+        head.addWidget(self._head_spacer, 1)
 
         self.btn_expand = IconButton(
             "chevron-down", "查看全文", fg=self._p["text_dim"], hover=self._p["accent"])
@@ -196,6 +211,9 @@ class TranslatePopup(QWidget):
         self.btn_pin.setCheckable(True)
         self.btn_pin.toggled.connect(self._on_pin_toggled)
         head.addWidget(self.btn_pin, 0, Qt.AlignTop | Qt.AlignRight)
+        self.btn_close = IconButton("x", "关闭（Esc）", fg=self._p["text_dim"], hover=self._p["accent"])
+        self.btn_close.clicked.connect(self.close_animated)
+        head.addWidget(self.btn_close, 0, Qt.AlignTop | Qt.AlignRight)
         box.addLayout(head)
 
         self.result_view = QTextBrowser()
@@ -245,36 +263,16 @@ class TranslatePopup(QWidget):
             "copy", "复制译文", fg=self._p["accent_text"], hover=self._p["accent_text"])
         self.btn_copy.setObjectName("primary")
         self.btn_retry = IconButton("rotate-cw", "重试（绕过缓存强制重译）", fg=fg, hover=accent)
-        # 网页模式专属：唤回站点窗口继续追问（译文在弹窗看，追问回站点页）
-        self.btn_webai = IconButton(
-            "message-circle-more", "在网页中继续对话（唤出站点窗口）",
-            fg=fg, hover=accent)
-        self.btn_webai.setVisible(False)  # 仅网页引擎任务期间显示（main 控制）
         for b in (self.btn_speak_source, self.btn_speak_trans, self.btn_star,
-                  self.btn_copy, self.btn_retry, self.btn_webai):
+                  self.btn_copy, self.btn_retry):
             btns.addWidget(b)
         btns.addStretch(1)
-        # 引擎切换（右端，与左侧"本条译文操作"分离）：显示当前引擎，点击切换，
-        # 下次划词生效。轻量版（无 WebEngine 组件）隐藏
-        self.btn_engine = QPushButton()
-        self.btn_engine.setObjectName("engineToggle")
-        self.btn_engine.clicked.connect(self.engine_toggle_requested.emit)
-        # find_spec 只查存在性不加载 DLL——import 本体在部分环境（CI offscreen）
-        # 会因 Chromium 卸载崩溃把进程退出码改写成非零，测试全绿也判失败
-        self._webengine_available = True
-        try:
-            import importlib.util
-
-            import PySide6  # noqa: F401（父包，find_spec 解析子模块的前提）
-
-            if importlib.util.find_spec("PySide6.QtWebEngineCore") is None:
-                raise ImportError
-        except ImportError:
-            self._webengine_available = False
-            self.btn_engine.hide()
-        btns.addWidget(self.btn_engine)
+        self.btn_settings = QPushButton("打开设置")
+        self.btn_settings.hide()
+        self.btn_settings.clicked.connect(self.settings_requested.emit)
+        self.btn_settings.clicked.connect(self.close_animated)
+        btns.addWidget(self.btn_settings)
         box.addLayout(btns)
-        self.refresh_engine_button()
 
         self.btn_speak_source.clicked.connect(
             lambda: self._toggle_speak("en", self.btn_speak_source))
@@ -283,20 +281,6 @@ class TranslatePopup(QWidget):
         self.btn_star.clicked.connect(self._star)
         self.btn_copy.clicked.connect(self._copy)
         self.btn_retry.clicked.connect(self._retry)
-        self.btn_webai.clicked.connect(self.webai_continue_requested.emit)
-
-    def show_webai_entry(self, visible: bool) -> None:
-        """网页模式任务开始时显示「在网页中继续」入口；API 任务隐藏。"""
-        self.btn_webai.setVisible(visible)
-
-    def refresh_engine_button(self) -> None:
-        """按当前配置刷新引擎钮文案（main 切换配置后回调 + 每次弹窗展示时）。"""
-        if not self._webengine_available:
-            return
-        webai_on = bool(self._cfg_getter().get("webai", {}).get("enabled"))
-        self.btn_engine.setText("网页" if webai_on else "API")
-        self.btn_engine.setToolTip(
-            f"翻译引擎：{'网页版（免费额度）' if webai_on else 'API 模式'}——点击切换，下次划词生效")
 
     def _apply_style(self) -> None:
         cfg = self._cfg_getter().get("popup", {})
@@ -349,21 +333,9 @@ class TranslatePopup(QWidget):
             IconButton:disabled {{ background: transparent; }}
             IconButton#primary {{ background: {p['accent']}; }}
             IconButton#primary:hover {{ background: {p['accent_hover']}; }}
-            /* 引擎切换保留文字（状态信息图标表意差），收成胶囊与图标按钮区分 */
-            QPushButton#engineToggle {{
-                color: {p['text_dim']};
-                background: {p['panel2']};
-                border: 1px solid {p['border']};
-                border-radius: 13px;
-                padding: 3px 12px;
-                font-size: {fs_small}px;
-            }}
-            QPushButton#engineToggle:hover {{
-                border-color: {p['accent']}; color: {p['accent']};
-            }}
         """)
         for b in (self.btn_speak_source, self.btn_speak_trans, self.btn_star,
-                  self.btn_retry, self.btn_pin, self.btn_expand):
+                  self.btn_retry, self.btn_pin, self.btn_expand, self.btn_close):
             b.set_colors(p["text_dim"], p["accent"])
         self.btn_copy.set_colors(p["accent_text"], p["accent_text"])
         # 主题/字号变化后按当前内容重排高度；空窗口回到基线（各展示路径会自行重设）
@@ -396,7 +368,6 @@ class TranslatePopup(QWidget):
         self.move(base_x, base_y + slide)
         self.show()
         self.raise_()
-        self.activateWindow()
         self._show_anim = animate(
             _apply, 0.0, 1.0, MOTION["dur_in"], MOTION["ease_std"],
             done=lambda: self.setWindowOpacity(target))
@@ -467,6 +438,9 @@ class TranslatePopup(QWidget):
 
         prefix 行渲染为小一号 dim 字（"原文 · 取词：UIA"是元信息不是内容），
         头部视觉重量让给译文。"""
+        self._source = source
+        self.source_label.show()
+        self._head_spacer.hide()
         self._source_expanded = False
         self._source_prefix = prefix
         truncated = len(source) > SOURCE_PREVIEW_LIMIT
@@ -498,85 +472,62 @@ class TranslatePopup(QWidget):
         self.adjustSize()
         self._fit_height()
 
-    def _reset_for_show(self) -> None:
-        """三种展示入口的公共复位：作废回调、解除拖拽冻结、记录本次锚点。
-
-        锚点固定后，译文流式/完成时的重排都围绕取词瞬间的鼠标位置，
-        不再跟踪实时鼠标——避免用户移向按钮时弹窗跳位。"""
-        self._task_id = -1
+    def _reset_for_show(self, selection_area: QRect | None = None) -> None:
+        self._task_id = self._retry_task = -1
+        self._dismiss_generation += 1
         self._dragged = False
-        self._anchor = QCursor.pos()
-        for attr in ("_grow_anim", "_shake_anim"):  # 在途位移动画清场，防与新定位互抢
+        self._selection_area = selection_area
+        self._anchor = selection_area.center() if selection_area is not None else QCursor.pos()
+        self._loading_timer.stop()
+        self._status_timer.stop()
+        for attr in ("_grow_anim", "_shake_anim"):
             anim = getattr(self, attr)
             if anim is not None:
                 anim.stop()
                 setattr(self, attr, None)
 
-    def show_translation(self, source: str, method: str = "", force: bool = False,
-                         engine=None, request: bool = True, payload: str | None = None,
-                         raw: bool = False, via_webai: bool = False) -> int:
-        """开始一次新的翻译展示。force=True 绕过缓存强制重译（重试入口）。
-        engine=None 用默认 API 翻译器；传 WebAIEngine 则由网页引擎承接。
-        request=False 只展示不发请求（OCR：图片任务由调用方发起后 adopt_task 挂回；
-        网页模式：main 侧带 instruction/tag 提交后信号回填）。
-        payload=实际发给引擎的内容（默认 source）——网页模式 source=原文仅预览，
-        payload=带翻译指令的完整 prompt，重试时重发 payload 而非 source。
-        raw=True：payload 是完整指令（术语解释模板），API 引擎不套翻译 system。
-        via_webai=True：本任务走网页引擎——重试交还 main 重走网页链（不漂移回 API）。"""
-        cfg = self._cfg_getter()
+    def show_translation(self, source: str, task_id: int, *, method: str = "",
+                         kind: str = "translate", selection_area: QRect | None = None,
+                         recognizing: bool = False) -> None:
         self._source = source
         self._translated = ""
         self._terms = []
         self._terms_timer.stop()
-        self._reset_for_show()
-        self._placeholder_active = True  # loading 占位在正文区，首块 chunk 需替换而非追加
-        via = " · 取词：UIA" if method == "uia" else ""
-        self._set_source_preview(source, f"原文{via}")
-        self.source_label.setVisible(True)
-        # 上一次译文残留的 fixed 高度先复位，loading 态窗口收敛到骨架高度
+        self._reset_for_show(selection_area)
+        self._task_id = self._retry_task = task_id
+        self._placeholder_active = True
+        if recognizing:
+            self.source_label.hide()
+            self._head_spacer.show()
+            self.btn_expand.hide()
+        else:
+            self._set_source_preview(source, "截图原文" if method == "ocr" else "原文")
         self.result_view.setFixedHeight(60)
-        # loading 骨架占正文位（视线落点），首个 chunk 整体替换
+        self._loading_phase = ("正在识别截图" if recognizing else
+                               "正在解释术语" if kind == "term" else "正在翻译")
         self._loading_dots = 0
-        self._loading_hint.setText("翻译中")
+        self._loading_hint.setText(self._loading_phase)
         self._loading_timer.start()
         self._set_status("")
-        for b in (self.btn_speak_source, self.btn_speak_trans, self.btn_star,
-                  self.btn_copy, self.btn_retry):
-            b.setVisible(True)
-        self.btn_star.set_icon("star")  # 上一条译文的实心星残留复位
-        # 译文未出：读译文/复制拿到空文本，收藏会写入无译文生词——译文到位后再启用
-        for b in (self.btn_speak_trans, self.btn_star, self.btn_copy):
-            b.setEnabled(False)
-
-        self.refresh_engine_button()  # 弹窗每次出现读最新引擎配置
+        self.btn_settings.hide()
+        self.btn_speak_source.setVisible(bool(source))
+        for button in (self.btn_speak_trans, self.btn_star, self.btn_copy, self.btn_retry):
+            button.hide()
+        self.btn_star.set_icon("star")
         self._place_near_anchor()
-        self._show_skeleton()  # 定位后再算骨架条宽（width 已定准）
+        self._show_skeleton()
         self.show_animated()
-        logger.info("popup shown: winId=%s visible=%s", self.winId(), self.isVisible())
-        self._start_auto_close(cfg)
+        self._start_auto_close(self._cfg_getter())
 
-        self._engine = engine    # 重试走同一引擎，网页模式重试不漂移回 API
-        self._method = method    # OCR 重试分流依据
-        self._payload = payload  # 重试时重发的内容（网页模式=完整 prompt）
-        self._raw = raw          # 术语解释等 raw 指令态：重试沿用
-        self._via_webai = via_webai  # 网页模式重试交还 main（带 instruction 重新装配）
-        if request:
-            tid = (engine or self._translator).translate(
-                payload if payload is not None else source,
-                use_cache=not force, raw=raw)
-            if tid == -1:
-                # 引擎忙被拒（调用方应预检，此处兜底防骨架屏永转）
-                self._task_id = -1
-                self.show_message("引擎正忙，请稍候重试")
-                return -1
-            self._task_id = tid
-        else:
-            self._task_id = -1  # 待 adopt_task 挂回真实任务
-        return self._task_id
-
-    def adopt_task(self, task_id: int) -> None:
-        """外部发起的任务接管本弹窗（OCR：文本任务号与图片任务号对齐）。"""
-        self._task_id = task_id
+    def show_recognized_text(self, text: str, task_id: int, *, kind: str) -> None:
+        if task_id != self._task_id:
+            return
+        self._set_source_preview(text, "截图原文")
+        self.btn_speak_source.show()
+        self._loading_phase = "正在解释术语" if kind == "term" else "正在翻译"
+        self._loading_dots = 0
+        self._loading_hint.setText(self._loading_phase)
+        self._place_near_anchor()
 
     def show_result(self, source: str, translated: str) -> None:
         """历史/生词本回看：直接展示已有译文，不发翻译请求（重试可重新发起）。"""
@@ -586,12 +537,7 @@ class TranslatePopup(QWidget):
         self._terms_timer.stop()
         self._reset_for_show()
         self._placeholder_active = False
-        # 历史条目的翻译引擎/方式未知：清空，重试回退默认 API 文本行为
-        self._engine = None
-        self._method = ""
-        self._payload = None
-        self._via_webai = False
-        self._raw = False
+        self.btn_settings.hide()
         self._set_source_preview(source, "原文")
         self.source_label.setVisible(True)
         self._hide_skeleton()
@@ -610,15 +556,12 @@ class TranslatePopup(QWidget):
         self._start_auto_close(cfg)
 
     def show_message(self, message: str, error: bool = True,
-                     keep_context: bool = False) -> None:
-        """不发起翻译，仅弹出一条提示（如取词/翻译失败）。错误态带一次微抖。
-
-        keep_context=True：保留原文预览与重试上下文（_source/_payload/
-        _via_webai 等）——翻译失败展示后重试按钮必须可用（曾因清空
-        _source 变哑按钮），原文仍在也便于确认失败的是哪段。"""
+                     keep_context: bool = False, open_settings: bool = False) -> None:
         p = self._p
-        self._reset_for_show()  # 含 _dragged 复位：错误提示也要弹回鼠标旁，而非上次拖放的旧位置
-        if not keep_context:
+        if keep_context:
+            self._task_id = -1
+        else:
+            self._reset_for_show()
             self._source = ""
         self._translated = ""
         self._terms = []
@@ -626,7 +569,8 @@ class TranslatePopup(QWidget):
         self._placeholder_active = False
         if not keep_context:
             self.source_label.setPlainText("")
-            self.source_label.setVisible(False)  # 空文本时 padding+底色仍会渲染，整块隐藏
+            self.source_label.hide()
+            self._head_spacer.show()
         self.btn_expand.setVisible(False)
         self._loading_timer.stop()
         self._hide_skeleton()
@@ -636,7 +580,9 @@ class TranslatePopup(QWidget):
         self._set_status("")
         for b in (self.btn_speak_source, self.btn_speak_trans, self.btn_star, self.btn_copy):
             b.setVisible(False)
-        self.btn_retry.setVisible(True)
+        self.btn_retry.setVisible(keep_context and self._retry_task >= 0)
+        self.btn_retry.setEnabled(keep_context)
+        self.btn_settings.setVisible(open_settings)
 
         self._fit_height()
         self.show_animated()
@@ -655,8 +601,12 @@ class TranslatePopup(QWidget):
         # 高度跟 sizeHint 走（译文区已按内容 fixed），不再设地板值——短内容小窗口
         w, h = self.width(), min(self.sizeHint().height(), int(avail.height() * 0.6))
         self.resize(w, h)
-        x, y = _compute_placement(self._anchor.x(), self._anchor.y(), w, h, avail)
-        self.move(x, y)
+        self.move(*self._placement(w, h, avail))
+
+    def _placement(self, width: int, height: int, avail) -> tuple[int, int]:
+        if self._selection_area is not None:
+            return _place_by_selection(self._selection_area, width, height, avail)
+        return _compute_placement(self._anchor.x(), self._anchor.y(), width, height, avail)
 
     def _fit_height(self) -> None:
         """译文区高度贴合内容（带上限），窗口平滑长高，长译文内部滚动。
@@ -689,8 +639,6 @@ class TranslatePopup(QWidget):
             self._grow_anim = None
         w = self.width()
         avail = self._avail_geometry() if self._anchor else None
-        ax = self._anchor.x() if self._anchor else 0
-        ay = self._anchor.y() if self._anchor else 0
         dragged = self._dragged
 
         def _apply(v: float) -> None:
@@ -698,8 +646,7 @@ class TranslatePopup(QWidget):
             self.resize(w, h)
             self.result_view.setFixedHeight(max(h - chrome, 20))
             if not dragged and avail is not None:
-                x, y = _compute_placement(ax, ay, w, h, avail)
-                self.move(x, y)
+                self.move(*self._placement(w, h, avail))
 
         start = float(self.height())
         if not self.isVisible() or abs(target_h - start) <= 2:
@@ -739,9 +686,9 @@ class TranslatePopup(QWidget):
         if not self._grow_timer.isActive():
             self._grow_timer.start()
 
-    def on_done(self, text: str, task_id: int) -> None:
+    def on_done(self, text: str, task_id: int) -> bool:
         if task_id != self._task_id:
-            return
+            return False
         self._loading_timer.stop()
         self._grow_timer.stop()  # 完成态直接重排，作废可能还挂着的节流重排
         self._hide_skeleton()    # 缓存命中时无 on_chunk，占位可能还挂着
@@ -749,14 +696,16 @@ class TranslatePopup(QWidget):
         self._terms = parse_terms(text)
         # 两段式：先渲染纯译文平滑长高；有术语时延迟 dur_grow 再追加——
         # 一次"纯文本→富文本+术语块"的视觉大跳拆成两次柔和的小动作
-        body = html.escape(TERM_SECTION_RE.split(text)[0].strip())
+        body = html.escape(TERM_SECTION_RE.split(text)[0].strip()).replace("\n", "<br/>")
         self.result_view.setHtml(body)
-        for b in (self.btn_speak_trans, self.btn_star, self.btn_copy):
+        for b in (self.btn_speak_trans, self.btn_star, self.btn_copy, self.btn_retry):
+            b.show()
             b.setEnabled(True)
         self._fit_height()
         self._set_status("")
         if self._terms:
             self._terms_timer.start(MOTION["dur_grow"])
+        return self.isVisible()
 
     def _append_terms(self) -> None:
         """on_done 第二段：追加术语块（带 ☆ 收藏链接）再小幅长高。"""
@@ -769,7 +718,7 @@ class TranslatePopup(QWidget):
     def on_error(self, message: str, task_id: int) -> None:
         if task_id != self._task_id:
             return
-        self.show_message(f"翻译失败：{message}", keep_context=True)
+        self.show_message(message, keep_context=True)
 
     def on_fallback_started(self, task_id: int) -> None:
         """主服务失败、备用服务接管：复位占位机制（首个备用 chunk 整体替换
@@ -782,24 +731,26 @@ class TranslatePopup(QWidget):
     # ---------------------------------------------------------------- 按钮
 
     def _toggle_speak(self, lang: str, btn: QPushButton) -> None:
-        if self._speaking_btn is btn:  # 播放中再点同一个按钮 = 停止
+        if self._tts is None:
+            return
+        if btn in (self._speaking_btn, self._pending_speak_btn):
             self._tts.stop()
             return
-        self._pending_speak_btn = btn
-        if lang == "en":
-            self._tts.speak(self._source, "en")
-        else:
-            self._tts.speak(self._translated or "", "zh")
+        text = self._source if lang == "en" else self._translated
+        if self._tts.speak(text, lang):
+            self._pending_speak_btn = btn
+            btn.set_icon("stop", self._p["accent"])
 
     def _on_tts_state(self, state: str) -> None:
-        if self._speaking_btn is not None:
-            self._speaking_btn.set_icon("volume-2")  # 回到基准色朗读图标
-            self._speaking_btn = None
         if state == "playing" and self._pending_speak_btn is not None:
-            btn = self._pending_speak_btn
-            self._speaking_btn = btn
-            btn.set_icon("stop", self._p["accent"])  # 朗读中：停止方块 + accent 醒目
-        self._pending_speak_btn = None
+            self._speaking_btn, self._pending_speak_btn = self._pending_speak_btn, None
+        elif state != "playing":
+            for btn in (self._speaking_btn, self._pending_speak_btn):
+                if btn is not None:
+                    btn.set_icon("volume-2")
+            self._speaking_btn = self._pending_speak_btn = None
+            if state.startswith("error:") and self.isVisible():
+                self._set_status(state[6:], error=True)
 
     def _star(self) -> None:
         word = self._source.strip()
@@ -836,26 +787,17 @@ class TranslatePopup(QWidget):
         self._flash_status("已复制" + ("译文" if self._translated else "原文"))
 
     def _retry(self) -> None:
-        if not self._source:
-            return
-        if getattr(self, "_method", "") == "ocr":
-            # OCR 的截图 bytes 不在 popup 手里——交还 main 重走截图链
-            # （旧实现把"屏幕截图 OCR"五个字当文本翻译，结果荒谬）
-            self.ocr_retry_requested.emit()
-            return
-        if getattr(self, "_via_webai", False):
-            # 网页模式重发须带智能注入的 instruction/tag——popup 手里没有，
-            # 交还 main 重新装配（引擎漂移回 API 是错误行为）
-            self.webai_retry_requested.emit()
-            return
-        # 重试强制重译，绕过缓存；引擎/payload/raw 跟随首次发起时的选择
-        self.show_translation(self._source, force=True,
-                              engine=getattr(self, "_engine", None),
-                              payload=getattr(self, "_payload", None),
-                              raw=getattr(self, "_raw", False))
+        if self._source or self._retry_task >= 0:
+            self.retry_requested.emit(self._retry_task, self._source)
 
     def _on_pin_toggled(self, on: bool) -> None:
         self._pinned = on
+        if self._mouse_hook is not None:
+            if on:
+                self._mouse_hook.stop()
+            elif self.isVisible():
+                self._native_id = int(self.winId())
+                self._mouse_hook.start()
         if on:
             self.btn_pin.set_icon("pin-filled", self._p["accent"])
             self.btn_pin.setToolTip("已钉住：点击其他程序不再关闭")
@@ -871,7 +813,7 @@ class TranslatePopup(QWidget):
             self._loading_timer.stop()
             return
         self._loading_dots = (self._loading_dots + 1) % 4
-        self._loading_hint.setText(f"翻译中{'.' * self._loading_dots}")
+        self._loading_hint.setText(f"{self._loading_phase}{'.' * self._loading_dots}")
 
     def _set_status(self, text: str, error: bool = False) -> None:
         p = self._p
@@ -909,7 +851,7 @@ class TranslatePopup(QWidget):
             self._auto_close_timer.start(secs * 1000)
 
     def keyPressEvent(self, event) -> None:
-        if event.key() in (Qt.Key_Escape, Qt.Key_Q):
+        if event.key() == Qt.Key_Escape:
             self.close_animated()
         super().keyPressEvent(event)
 
@@ -940,27 +882,34 @@ class TranslatePopup(QWidget):
         super().mouseReleaseEvent(event)
 
     def eventFilter(self, obj, event) -> bool:
-        # 点击其他应用（本应用整体失活）→ 关闭弹窗（钉住时除外）。
-        # 设置等本应用窗口间的切换不会触发 ApplicationDeactivate，安全。
-        # 仅覆盖「曾激活过」的场景；热键弹出未激活时由 _on_fg_tick 兜底。
-        if (
-            obj == QApplication.instance()
-            and event.type() == QEvent.ApplicationDeactivate
-            and self.isVisible()
-            and not self._pinned
-        ):
-            self.close_animated()
+        if self.isVisible() and not self._pinned:
+            if event.type() == QEvent.ApplicationDeactivate:
+                self.close_animated()
+            elif (event.type() == QEvent.MouseButtonPress and isinstance(obj, QWidget)
+                  and obj.window() is not self):
+                self.close_animated()
         return super().eventFilter(obj, event)
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
         if _user32 is not None:
             self._fg_prev = 0
-            self._fg_watch_timer.start()
-            # show 瞬间立即建基线（prev==0 分支只记录不关）：若等首个 tick
-            # （200ms 后）才建，期间用户点击外部会被当新基线记下而漏关——
-            # 盲区内首次点击即失效，正是本监视要根除的原始 bug 形态。
             self._on_fg_tick()
+            self._fg_watch_timer.start()
+        if self._mouse_hook is not None and not self._pinned:
+            self._native_id = int(self.winId())
+            self._mouse_hook.start()
+
+    def _on_mouse_event(self, message: int, address: int) -> None:
+        if message in MOUSE_DOWN_MESSAGES:
+            point = ctypes.cast(address, ctypes.POINTER(wintypes.POINT)).contents
+            hit = _user32.WindowFromPoint(point)
+            if hit != self._native_id and _user32.GetAncestor(hit, 2) != self._native_id:
+                self._outside_pressed.emit(self._dismiss_generation)
+
+    def _dismiss_outside(self, generation: int) -> None:
+        if generation == self._dismiss_generation and not self._pinned:
+            self.close_animated()
 
     def _on_fg_tick(self) -> None:
         """前台切换检测：前台句柄变化且新前台不属于本进程 → 未钉住即关。
@@ -984,13 +933,18 @@ class TranslatePopup(QWidget):
             self.close_animated()
 
     def hideEvent(self, event) -> None:
+        self._dismiss_generation += 1
+        self._task_id = -1
+        if self._mouse_hook is not None:
+            self._mouse_hook.stop()
         self._auto_close_timer.stop()
         self._status_timer.stop()
         self._loading_timer.stop()
         self._grow_timer.stop()
         self._terms_timer.stop()
         self._fg_watch_timer.stop()
-        self._tts.stop()
+        if self._tts is not None:
+            self._tts.stop()
         # 在途动画全部终止（stop 不触发 finished，无误回调），句柄清空
         for attr in ("_show_anim", "_close_anim", "_grow_anim",
                      "_breathe_anim", "_shake_anim", "_status_fade"):
@@ -999,6 +953,22 @@ class TranslatePopup(QWidget):
                 anim.stop()
                 setattr(self, attr, None)
         super().hideEvent(event)
+
+
+def _place_by_selection(area: QRect, width: int, height: int, avail) -> tuple[int, int]:
+    anchors = (
+        (area.right() + CURSOR_OFFSET, area.top()),
+        (area.left(), area.bottom() + CURSOR_OFFSET),
+        (area.left() - width - CURSOR_OFFSET, area.top()),
+        (area.left(), area.top() - height - CURSOR_OFFSET),
+    )
+    positions = [_clamp_into(x, y, width, height, avail) for x, y in anchors]
+
+    def overlap(position: tuple[int, int]) -> int:
+        intersection = QRect(*position, width, height).intersected(area)
+        return intersection.width() * intersection.height()
+
+    return min(positions, key=overlap)
 
 
 def _compute_placement(ax: int, ay: int, w: int, h: int, avail) -> tuple[int, int]:
@@ -1027,7 +997,7 @@ def _format_result(text: str, p: dict, terms: list[tuple[str, str]] | None = Non
     accent, border, body_color = p["accent"], p["border"], p["text"]
     fs_small, fs_term = _derived_fs(fs)
     parts = TERM_SECTION_RE.split(text)
-    body = html.escape(parts[0].strip())
+    body = html.escape(parts[0].strip()).replace("\n", "<br/>")
     if len(parts) > 1:
         if terms is None:
             terms = parse_terms(text)

@@ -15,6 +15,7 @@ import asyncio
 import hashlib
 import logging
 import threading
+import uuid
 import time
 
 from PySide6.QtCore import QObject, QUrl, Signal
@@ -64,8 +65,9 @@ def cleanup_tts_cache(max_bytes: int = TTS_CACHE_MAX_BYTES) -> int:
 
 
 class TTSService(QObject):
-    play_requested = Signal(str, float)          # (mp3 路径, 音量 0..1) —— 主线程播放
-    state_changed = Signal(str)                  # "playing" / "idle" / "error:<msg>"
+    play_requested = Signal(str, float, object)
+    worker_state = Signal(str, object)
+    state_changed = Signal(str)
 
     def __init__(self, cfg_getter, parent: QObject | None = None):
         super().__init__(parent)
@@ -75,92 +77,104 @@ class TTSService(QObject):
         self._player.setAudioOutput(self._audio_out)
         self._player.playbackStateChanged.connect(self._on_playback_state)
         self.play_requested.connect(self._play_file)
-        self._sapi_stop = False  # SAPI 异步朗读的中断旗标（worker 线程内消费）
+        self.worker_state.connect(self._report_worker_state)
+        self._job: threading.Event | None = None
         # 启动即后台清一次缓存目录（LRU 上限）——目录扫描别卡主线程
         threading.Thread(target=cleanup_tts_cache, daemon=True).start()
 
     # ---------------------------------------------------------------- API
 
-    def speak(self, text: str, lang: str = "auto") -> None:
+    def speak(self, text: str, lang: str = "auto") -> bool:
         """播报文本。lang 仅保留兼容旧调用；音色由 _detect_lang 按内容自选。"""
         text = (text or "").strip()
         if not text:
-            return
+            return False
         self.stop()
-        self._sapi_stop = False  # 清掉上一轮的中断请求，新播报不被立即掐断
-        cfg = self._cfg_getter().get("tts", {})
-        if not cfg.get("enabled", True):
-            return
-        engine = cfg.get("engine", "auto")
-        threading.Thread(target=self._run, args=(text, lang, engine, cfg), daemon=True).start()
+        cfg = self._cfg_getter()
+        voice_cfg = cfg.get("tts", {})
+        if not voice_cfg.get("enabled", True):
+            return False
+        self._job = threading.Event()
+        threading.Thread(target=self._run, args=(text, voice_cfg, get_proxy(cfg), self._job), daemon=True).start()
+        return True
 
     def stop(self) -> None:
+        if self._job is not None:
+            self._job.set()
+            self._job = None
+            self.state_changed.emit("idle")
         self._player.stop()
-        # SAPI 的 Skip 只在 worker 线程内调（同套间）——主线程跨套间调 COM
-        # 方法在对方阻塞时会连带冻结主线程
-        self._sapi_stop = True
+
+    def _report_worker_state(self, state: str, job: threading.Event) -> None:
+        if job is self._job and not job.is_set():
+            self.state_changed.emit(state)
 
     # ---------------------------------------------------------------- 合成与播放
 
-    def _run(self, text: str, lang: str, engine: str, cfg: dict) -> None:
-        # 音色按内容实际语言选，不信任调用方传入的 lang（读中文原文不该用英文音色）
+    def _run(self, text: str, cfg: dict, proxy: str, job: threading.Event) -> None:
+        if job.is_set():
+            return
+        engine = cfg.get("engine", "auto")
         detected = _detect_lang(text)
-        if engine == "custom":
-            if self._custom_synth(text, cfg):
-                return  # 播放由 play_requested 信号接管
-            self._sapi_speak(text, detected)  # 配置不全 / 合成失败 → 系统语音兜底
+        if engine == "custom" and self._custom_synth(text, cfg, proxy, job):
             return
         if engine in ("auto", "edge"):
             voice = cfg.get("voice_zh" if detected == "zh" else "voice_en", "")
             rate = cfg.get("rate", "+0%")
             volume = cfg.get("volume", "+0%")
-            if voice and self._edge_synth(text, voice, rate, volume, get_proxy(cfg)):
-                return  # 播放由 play_requested 信号接管
-            if engine == "edge":
-                self.state_changed.emit("error:edge-tts 合成失败（可在设置里切换 TTS 引擎为系统语音）")
+            if voice and self._edge_synth(text, voice, rate, volume, proxy, job):
                 return
-        self._sapi_speak(text, detected)
+            if engine == "edge":
+                self.worker_state.emit("error:语音合成失败，可在设置切换为系统语音", job)
+                return
+        if not job.is_set():
+            self._sapi_speak(text, detected, job)
 
-    def _custom_synth(self, text: str, cfg: dict) -> bool:
+    def _custom_synth(self, text: str, cfg: dict, proxy: str, job: threading.Event) -> bool:
         """OpenAI 兼容 /audio/speech 合成 mp3；失败返回 False（调用方降级 SAPI）。"""
         req = _custom_request(cfg.get("custom", {}), cfg.get("rate", "+0%"), text)
         if req is None:
             logger.warning("自定义 TTS 未配置完整（地址/模型/Key），降级 SAPI")
             return False
         (base_url, api_key, kwargs), cache = req
+        tmp = cache.with_suffix(f".{uuid.uuid4().hex}.tmp")
         try:
             if not cache.exists():
                 from openai import OpenAI
 
-                proxy = get_proxy(cfg)
                 kw: dict = {"base_url": base_url, "api_key": api_key,
                             "timeout": 60, "max_retries": 1}
                 if proxy:
                     import httpx2
 
                     kw["http_client"] = httpx2.Client(proxy=proxy)
-                client = OpenAI(**kw)
-                resp = client.audio.speech.create(**kwargs)
-                tmp = cache.with_suffix(".tmp")
+                with OpenAI(**kw) as client:
+                    resp = client.audio.speech.create(**kwargs)
+                cache.parent.mkdir(parents=True, exist_ok=True)
                 tmp.write_bytes(resp.content)
                 tmp.replace(cache)
             vol = _parse_volume(cfg.get("volume", "+0%"))
-            self.play_requested.emit(str(cache), vol)
+            self.play_requested.emit(str(cache), vol, job)
             return True
         except Exception as e:
             logger.warning("自定义 TTS 合成失败，降级 SAPI：%s", e)
             return False
+        finally:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                logger.debug("could not clean up temporary TTS file")
 
     def _edge_synth(self, text: str, voice: str, rate: str, volume: str,
-                    proxy: str = "") -> bool:
+                    proxy: str, job: threading.Event) -> bool:
         cache_key = hashlib.md5(f"{text}|{voice}|{rate}|{volume}".encode()).hexdigest()
         cache = TTS_CACHE_DIR / f"{cache_key}.mp3"
+        tmp = cache.with_suffix(f".{uuid.uuid4().hex}.tmp")
         try:
             if not cache.exists():
                 import edge_tts
 
                 TTS_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-                tmp = cache.with_suffix(".tmp")
 
                 async def _save() -> None:
                     # aiohttp 仅支持 http(s) 代理；socks 代理会抛错走 SAPI 降级
@@ -172,13 +186,20 @@ class TTSService(QObject):
                 asyncio.run(_save())
                 tmp.replace(cache)
             vol = _parse_volume(volume)
-            self.play_requested.emit(str(cache), vol)
+            self.play_requested.emit(str(cache), vol, job)
             return True
         except Exception as e:
             logger.warning("edge-tts 失败，降级 SAPI：%s", e)
             return False
+        finally:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                logger.debug("could not clean up temporary TTS file")
 
-    def _play_file(self, path: str, volume: float) -> None:
+    def _play_file(self, path: str, volume: float, job: threading.Event) -> None:
+        if job is not self._job or job.is_set():
+            return
         self._audio_out.setVolume(volume)
         self._player.setSource(QUrl.fromLocalFile(path))
         self._player.play()
@@ -190,7 +211,7 @@ class TTSService(QObject):
 
     # ---------------------------------------------------------------- SAPI 兜底
 
-    def _sapi_speak(self, text: str, lang: str) -> None:
+    def _sapi_speak(self, text: str, lang: str, job: threading.Event) -> None:
         """SAPI 离线兜底：worker 线程内初始化 COM、异步朗读 + 轮询中断旗标。
 
         两个历史缺陷一并修掉：裸线程不 CoInitialize 时 Dispatch 必败（兜底
@@ -205,19 +226,21 @@ class TTSService(QObject):
             try:
                 voice = win32com.client.Dispatch("SAPI.SpVoice")
                 _select_sapi_voice(voice, lang)
-                self.state_changed.emit("playing")
+                if job.is_set():
+                    return
+                self.worker_state.emit("playing", job)
                 voice.Speak(text[:SAPI_TEXT_LIMIT], 1)  # SVSFlagsAsync：立即返回
                 while voice.Status.RunningState == 2:   # SRSEIsSpeaking
-                    if self._sapi_stop:
+                    if job.is_set():
                         voice.Skip("Sentence", 10_000_000)  # 同套间调用，立即打断
                         break
                     time.sleep(0.05)
-                self.state_changed.emit("idle")
+                self.worker_state.emit("idle", job)
             finally:
                 pythoncom.CoUninitialize()
         except Exception as e:
             logger.warning("SAPI 播报失败：%s", e)
-            self.state_changed.emit(f"error:{e}")
+            self.worker_state.emit(f"error:{e}", job)
 
 
 def _parse_volume(spec: str) -> float:

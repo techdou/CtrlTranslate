@@ -1,26 +1,17 @@
-"""全局热键：双击触发（默认 Ctrl，可换 Alt / Shift）+ 组合热键状态机。
-
-双击检测（DoubleTapDetector）是纯逻辑状态机（不依赖 keyboard 库，可单测）：
-吃 (key_name, is_down) 事件流，在"两次目标键按下间隔 ≤ 阈值且期间无其他
-按键事件"成立时，于目标键**抬起**瞬间确认触发——避免用户还按着 Ctrl 时
-就发起取词（后续要模拟 Ctrl+C，会冲突）。
-
-组合热键（alt+q 等）由 ComboDetector 处理：与双击检测同吃 keyboard.hook
-事件流、只依赖事件顺序匹配——避开 keyboard.add_hotkey 的查表竞态（快按
-快放下组合键漏触发，表现为时灵时不灵）。触发时机 = 修饰键全部松开（对齐
-双击检测的抬起触发，保证紧随其后的取词模拟 Ctrl+C 不被按住的修饰键污
-染）；抬起事件丢失由物理键态对齐自愈（防热键卡死直到重启）。
-
-触发键可配置：键盘钩子始终监听全部按键（feed 内过滤目标键），换键只需
-更新 detector，无需重装钩子。
-"""
+"""Windows global shortcuts backed by a native hook and testable state machines."""
 
 from __future__ import annotations
 
+import ctypes
 import logging
 import time
+from ctypes import wintypes
 
 from PySide6.QtCore import QObject, QTimer, Signal
+
+from app.core.windows_hook import CLIPBOARD_COPY_TAG, WH_KEYBOARD_LL, WindowsHook
+
+logger = logging.getLogger("ctrltrans.hotkey")
 
 
 class DoubleTapDetector:
@@ -31,6 +22,7 @@ class DoubleTapDetector:
         self._last_down: float = float("-inf")
         self._dirty = False          # 上次目标键按下后是否出现过其他按键事件
         self._pending = False        # 已检测到双击，等待目标键抬起
+        self._held = False
 
     @staticmethod
     def normalize(name: str) -> str:
@@ -55,6 +47,9 @@ class DoubleTapDetector:
             return False
 
         if is_down:
+            if self._held:
+                return False
+            self._held = True
             now = self._clock()
             if now - self._last_down <= self.interval_ms / 1000.0 and not self._dirty:
                 self._pending = True
@@ -63,7 +58,7 @@ class DoubleTapDetector:
             self._dirty = False
             return False
 
-        # 抬起
+        self._held = False
         if self._pending:
             self._pending = False
             self._last_down = float("-inf")  # 三连击只触发一次
@@ -167,6 +162,9 @@ class ComboDetector:
                 self._pending_since = now
         else:
             self._fired = False
+            if self._pending and not self._mods_down:
+                self._pending = False
+                return self._clock() - self._pending_since <= PENDING_EXPIRE_S
         return False
 
 
@@ -176,27 +174,56 @@ def format_hotkey(combo: str) -> str:
     return "+".join(p[:1].upper() + p[1:] for p in parts)
 
 
-def physical_mods() -> set[str] | None:
-    """当前物理按下的修饰键集合；非 Windows 平台无法查询，返回 None。"""
-    try:
-        import ctypes
+_user32 = ctypes.windll.user32
+_user32.VkKeyScanW.argtypes = [wintypes.WCHAR]
+_user32.VkKeyScanW.restype = ctypes.c_short
+_MODIFIER_VKS = {
+    "ctrl": (0x11, 0xA2, 0xA3),
+    "shift": (0x10, 0xA0, 0xA1),
+    "alt": (0x12, 0xA4, 0xA5),
+    "windows": (0x5B, 0x5C),
+}
+_VK_MODIFIERS = {code: name for name, codes in _MODIFIER_VKS.items() for code in codes}
 
-        user32 = ctypes.windll.user32
-    except AttributeError:  # windll 仅 Windows 存在
+
+def physical_mods() -> set[str]:
+    return {name for name, codes in _MODIFIER_VKS.items()
+            if any(_user32.GetAsyncKeyState(code) & 0x8000 for code in codes)}
+
+
+class _KeyboardInput(ctypes.Structure):
+    _fields_ = [
+        ("vk", wintypes.DWORD), ("scan", wintypes.DWORD), ("flags", wintypes.DWORD),
+        ("time", wintypes.DWORD), ("extra_info", ctypes.c_size_t),
+    ]
+
+
+def keyboard_event(message: int, address: int) -> tuple[int, bool] | None:
+    info = ctypes.cast(address, ctypes.POINTER(_KeyboardInput)).contents
+    if info.vk == 0xE7 or (info.flags & 0x10 and info.extra_info == CLIPBOARD_COPY_TAG):
         return None
-    vk = {"ctrl": 0x11, "shift": 0x10, "alt": 0x12, "windows": 0x5B}
-    return {n for n, v in vk.items() if user32.GetAsyncKeyState(v) & 0x8000}
+    return info.vk, message in (0x0100, 0x0104)
+
+
+def _target_vkeys(name: str) -> set[int]:
+    from keyboard._canonical_names import normalize_name
+    from keyboard._winkeyboard import official_virtual_keys
+
+    normalized = normalize_name(name)
+    if len(normalized) == 1:
+        mapped = _user32.VkKeyScanW(normalized)
+        if mapped != -1:
+            return {mapped & 0xFF}
+    return {code for code, (key, _) in official_virtual_keys.items() if key == normalized}
 
 
 class HotkeyService(QObject):
-    """把 keyboard 库的钩子事件喂给状态机，触发时发 Qt 信号（跨线程排队到主线程）。"""
-
     triggered = Signal()
 
     def __init__(self, interval_ms: int = 300, key: str = "ctrl", parent: QObject | None = None):
         super().__init__(parent)
         self.detector = DoubleTapDetector(target_key=key, interval_ms=interval_ms)
-        self._hook = None
+        self._hook = WindowsHook(WH_KEYBOARD_LL, self._on_event)
         self._watchdog = QTimer(self)
         self._watchdog.setInterval(HOOK_REARM_MS)
         self._watchdog.timeout.connect(self._rearm)
@@ -205,154 +232,89 @@ class HotkeyService(QObject):
         self.detector.interval_ms = interval_ms
 
     def set_key(self, key: str) -> None:
-        """切换触发键：重建状态机（丢弃半截的判定状态），钩子无需重装。"""
-        if self.detector.target_key == key:
-            return
-        self.detector = DoubleTapDetector(
-            target_key=key, interval_ms=self.detector.interval_ms
-        )
+        if self.detector.target_key != key:
+            self.detector = DoubleTapDetector(target_key=key, interval_ms=self.detector.interval_ms)
 
     def start(self) -> bool:
-        if self._hook is not None:
-            return True
-        try:
-            import keyboard
-        except ImportError:
-            return False
-        self._hook = keyboard.hook(self._on_event, suppress=False)
         self._watchdog.start()
-        return True
+        return self._hook.start()
 
     def stop(self) -> None:
-        if self._hook is None:
-            return
-        try:
-            import keyboard
-            keyboard.unhook(self._hook)
-        except Exception:
-            pass
-        self._hook = None
+        self._watchdog.stop()
+        self._hook.stop()
+        self.detector = DoubleTapDetector(self.detector.target_key, self.detector.interval_ms)
 
     def _rearm(self) -> None:
-        """看门狗：周期性无条件重挂钩子。
+        self._hook.stop()
+        self.detector = DoubleTapDetector(self.detector.target_key, self.detector.interval_ms)
+        self._hook.start()
 
-        Windows 对回调超时的 LL 钩子会静默摘除且不通知（摘除即双击检测全灭，
-        进程还在、表现为"后台卡掉"），keyboard 库自身不检测——只能靠定期
-        重挂自愈。_hook 为 None（用户禁用）时不动作。
-        """
-        if self._hook is None:
-            return
-        try:
-            import keyboard
-            keyboard.unhook(self._hook)
-        except Exception:
-            pass
-        self._hook = None
-        if self.start():
-            logging.getLogger("ctrltrans.hotkey").debug("double-tap hook re-armed (watchdog)")
-        else:
-            logging.getLogger("ctrltrans.hotkey").warning("watchdog re-arm failed")
-
-    def _on_event(self, event) -> None:
-        try:
-            if self.detector.feed(getattr(event, "name", ""), event.event_type == "down"):
-                logging.getLogger("ctrltrans.hotkey").info("double-ctrl detected, trigger fired")
+    def _on_event(self, message: int, address: int) -> None:
+        event = keyboard_event(message, address)
+        if event is not None:
+            vk, down = event
+            if self.detector.feed(_VK_MODIFIERS.get(vk, ""), down):
                 self.triggered.emit()
-        except Exception:
-            # 钩子线程里绝不抛异常
-            pass
 
 
 class SimpleHotkey(QObject):
-    """单组合热键（OCR 截图 alt+q 等），与 HotkeyService 同用 keyboard.hook
-    事件流 + ComboDetector 匹配（add_hotkey 的查表竞态见其 docstring）；
-    hotkey 为空串 = 不注册。"""
+    """A single configurable combo using the native event order."""
 
     triggered = Signal()
 
     def __init__(self, parent: QObject | None = None):
         super().__init__(parent)
-        self._hook = None
+        self._hook: WindowsHook | None = None
         self._detector: ComboDetector | None = None
         self._hotkey = ""
+        self._vkeys: set[int] = set()
         self._watchdog = QTimer(self)
         self._watchdog.setInterval(HOOK_REARM_MS)
         self._watchdog.timeout.connect(self._rearm)
 
-    def start(self, hotkey: str, quiet: bool = False) -> bool:
-        """注册热键（如 "alt+q"）；空串或格式无效返回 False。已注册时先换绑。
-
-        quiet=True 供看门狗重挂复用：降为 debug 日志（否则每分钟一条 INFO
-        刷爆 2MB 轮转日志）。
-        """
-        hotkey = (hotkey or "").strip()
+    def start(self, hotkey: str) -> bool:
         self.stop()
-        if not hotkey:
-            return False
+        hotkey = (hotkey or "").strip()
         try:
-            import keyboard
-        except ImportError:
+            detector = ComboDetector(hotkey)
+            vkeys = _target_vkeys(detector.key)
+        except (ImportError, ValueError):
             return False
-        try:
-            self._detector = ComboDetector(hotkey)
-        except ValueError:
-            logging.getLogger("ctrltrans.hotkey").warning("invalid hotkey: %r", hotkey)
+        if not vkeys:
             return False
-        self._hotkey = hotkey
-        self._hook = keyboard.hook(self._on_event, suppress=False)
+        self._hotkey, self._detector, self._vkeys = hotkey, detector, vkeys
+        self._hook = WindowsHook(WH_KEYBOARD_LL, self._on_event)
         self._watchdog.start()
-        log = logging.getLogger("ctrltrans.hotkey")
-        (log.debug if quiet else log.info)("combo hotkey %r registered", hotkey)
-        return True
+        return self._hook.start()
 
     def stop(self) -> None:
-        if self._hook is None:
-            return
-        try:
-            import keyboard
-            keyboard.unhook(self._hook)
-        except Exception:
-            pass
-        self._hook = None
+        self._watchdog.stop()
+        if self._hook is not None:
+            self._hook.stop()
+            self._hook = None
         self._detector = None
 
     def _rearm(self) -> None:
-        """看门狗：周期性无条件重挂（防系统静默摘钩后热键全灭），见 HotkeyService。"""
-        if self._hook is None or not self._hotkey:
-            return
-        try:
-            import keyboard
-            keyboard.unhook(self._hook)
-        except Exception:
-            pass
-        self._hook = None
-        if self.start(self._hotkey, quiet=True):
-            logging.getLogger("ctrltrans.hotkey").debug("combo hook re-armed (watchdog): %s", self._hotkey)
-        else:
-            logging.getLogger("ctrltrans.hotkey").warning("watchdog re-arm failed: %s", self._hotkey)
+        if self._hook is not None:
+            self._hook.stop()
+            self._detector = ComboDetector(self._hotkey)
+            self._hook.start()
 
-    def _on_event(self, event) -> None:
-        try:
-            if self._detector is None:
-                return
-            name = getattr(event, "name", "")
-            down = event.event_type == "down"
-            if down and not is_modifier(DoubleTapDetector.normalize(name)):
-                # 目标键按下瞬间用物理键态对齐修饰键集合：抬起事件极小概率
-                # 丢失会让状态机残留"修饰键还按着"，组合永不命中（热键卡死
-                # 直到重启）；物理对齐一次即自愈。物理态是真相，提前知会无害
-                physical = physical_mods()
-                if physical is not None:
-                    self._detector.resync_modifiers(physical)
-            if self._detector.feed(name, down):
-                logging.getLogger("ctrltrans.hotkey").info("combo hotkey fired")
-                self._fire()
-        except Exception:
-            # 钩子线程里绝不抛异常
-            logging.getLogger("ctrltrans.hotkey").exception("combo hotkey handler error")
+    def _on_event(self, message: int, address: int) -> None:
+        event = keyboard_event(message, address)
+        if self._detector is None or event is None:
+            return
+        vk, down = event
+        if vk in _VK_MODIFIERS:
+            name = _VK_MODIFIERS[vk]
+        elif vk in self._vkeys:
+            name = self._detector.key
+            if down:
+                self._detector.resync_modifiers(physical_mods())
+        else:
+            return
+        if self._detector.feed(name, down):
+            self._fire()
 
     def _fire(self) -> None:
-        try:
-            self.triggered.emit()  # keyboard 回调线程 → Qt 自动排队到主线程
-        except Exception:
-            pass
+        self.triggered.emit()

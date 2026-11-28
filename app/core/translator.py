@@ -43,7 +43,10 @@ def build_messages(cfg: dict, text: str) -> list[dict]:
     translate_cfg = cfg.get("translate", {})
     custom = (translate_cfg.get("custom_prompt") or "").strip()
     mode = translate_cfg.get("mode", "study")
-    system = custom if custom else (STUDY_SYSTEM_PROMPT if mode == "study" else CONCISE_SYSTEM_PROMPT)
+    if custom:
+        system = custom.replace("{text}", text)
+    else:
+        system = STUDY_SYSTEM_PROMPT if mode == "study" else CONCISE_SYSTEM_PROMPT
     return [{"role": "system", "content": system}, {"role": "user", "content": text}]
 
 
@@ -59,18 +62,33 @@ def build_ocr_messages(image_b64: str) -> list[dict]:
     ]
 
 
-def cache_key(cfg: dict, text: str) -> str:
-    """缓存键：正文 + 影响译文的所有配置（模型/模式/自定义 prompt）。"""
-    import hashlib
+def render_text_template(template: str, text: str) -> str:
+    if "{text}" in template:
+        return template.replace("{text}", text)
+    return f"{template}\n\n{text}"
 
-    t = cfg.get("translate", {})
-    raw = "|".join([
-        text,
-        cfg.get("provider", {}).get("model") or "",
-        t.get("mode", "study"),
-        (t.get("custom_prompt") or "").strip(),
-    ])
-    return hashlib.md5(raw.encode("utf-8")).hexdigest()
+
+def configuration_error(cfg: dict, *, image: bool = False) -> str | None:
+    base_url, api_key, model = resolve_endpoint(cfg)
+    if not base_url or not model:
+        return "请在设置的「翻译服务」中填写 API 地址和翻译模型。"
+    if not api_key:
+        return "请在设置的「翻译服务」中填写 API Key。"
+    if image and not resolve_vision_endpoint(cfg)[2]:
+        return "请在设置的「触发与取词」中填写支持图片输入的识别模型。"
+    return None
+
+
+def cache_key(cfg: dict, text: str, *, raw: bool = False) -> str:
+    """Cache the result for the actual request and its configured services."""
+    import hashlib
+    import json
+
+    messages = [{"role": "user", "content": text}] if raw else build_messages(cfg, text)
+    endpoints = [resolve_endpoint(cfg), resolve_fallback(cfg)]
+    provider_models = [(url, model) for url, _, model in endpoints]
+    key = json.dumps([provider_models, messages], ensure_ascii=False)
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()
 
 
 def _make_client(endpoint: tuple[str, str, str], timeout: float, max_retries: int,
@@ -93,11 +111,13 @@ def _make_client(endpoint: tuple[str, str, str], timeout: float, max_retries: in
     if proxy:
         import httpx2
 
-        kwargs["http_client"] = httpx2.Client(proxy=proxy)
+        kwargs["http_client"] = httpx2.Client(proxy=proxy, timeout=timeout)
     client = OpenAI(**kwargs)
     with _client_cache_lock:
-        _client_cache.setdefault(key, client)  # 竞态时保留先建好的（两个都能用）
-    return client
+        cached = _client_cache.setdefault(key, client)
+    if cached is not client:
+        client.close()
+    return cached
 
 
 # 客户端缓存：键集合 = 用户历史上用过的连接配置组合，数量有限无需淘汰
@@ -131,7 +151,8 @@ class Translator(QObject):
         threading.Thread(target=self._run, args=(text, task_id, use_cache, raw), daemon=True).start()
         return task_id
 
-    def translate_image(self, image_b64: str, followup_prompt: str | None = None) -> int:
+    def translate_image(self, image_b64: str, followup_prompt: str | None = None,
+                        use_cache: bool = True) -> int:
         """OCR 截图翻译（两阶段）：视觉模型只做识别，识别文本再走普通文本
         翻译链（study/concise prompt、术语段、缓存、备用服务全复用）。
 
@@ -148,17 +169,18 @@ class Translator(QObject):
             self._task += 1
             task_id = self._task
         threading.Thread(target=self._run_image,
-                         args=(image_b64, task_id, followup_prompt), daemon=True).start()
+                         args=(image_b64, task_id, followup_prompt, use_cache), daemon=True).start()
         return task_id
 
     def cancel_all(self) -> None:
         with self._lock:
             self._task += 1
 
-    def test_connection(self, on_ok, on_fail, endpoint: tuple[str, str, str] | None = None) -> None:
+    def test_connection(self, on_ok, on_fail, endpoint: tuple[str, str, str] | None = None,
+                        *, proxy: str | None = None) -> None:
         """设置界面用：发一条 mini 请求验证 endpoint（None = 已保存的主服务）。
         结果经 test_result 信号在主线程执行回调（UI 安全）。"""
-        threading.Thread(target=self._test_run, args=(on_ok, on_fail, endpoint), daemon=True).start()
+        threading.Thread(target=self._test_run, args=(on_ok, on_fail, endpoint, proxy), daemon=True).start()
 
     @staticmethod
     def _dispatch_test_result(callback, message: str, ok: bool) -> None:
@@ -170,14 +192,20 @@ class Translator(QObject):
         with self._lock:
             return task_id != self._task
 
+    def _check_active(self, task_id: int) -> None:
+        if self._expired(task_id):
+            raise _TaskCancelled
+
     def _stream_once(self, endpoint: tuple[str, str, str], messages: list[dict],
-                     timeout: float, task_id: int, proxy: str = "") -> str:
+                     timeout: float, task_id: int, proxy: str = "", *, emit_chunks: bool = True) -> str:
         """对给定服务做一次完整流式请求；成功返回全文。
 
         任务被作废时抛 _TaskCancelled；请求/流读取失败抛原始异常（由调用方
         决定是否 fallback 与错误文案）。chunk 增量实时 emit。
         """
+        self._check_active(task_id)
         client = _make_client(endpoint, timeout, max_retries=1, proxy=proxy)
+        self._check_active(task_id)
         _base, _key, model = endpoint
         try:
             stream = client.chat.completions.create(
@@ -190,25 +218,27 @@ class Translator(QObject):
 
         parts: list[str] = []
         try:
+            self._check_active(task_id)
             for event in stream:
-                if self._expired(task_id):
-                    stream.close()
-                    raise _TaskCancelled
+                self._check_active(task_id)
                 if not event.choices:
                     continue
                 piece = getattr(event.choices[0].delta, "content", None)
                 if piece:
                     parts.append(piece)
-                    self.chunk.emit(piece, task_id)
-        except _TaskCancelled:
-            raise
+                    if emit_chunks:
+                        self.chunk.emit(piece, task_id)
         except Exception as e:
             if self._expired(task_id):
                 raise _TaskCancelled from e
             raise
-        if self._expired(task_id):
-            raise _TaskCancelled
-        return "".join(parts)
+        finally:
+            stream.close()
+        self._check_active(task_id)
+        result = "".join(parts)
+        if not result.strip() and emit_chunks:
+            raise ValueError("服务未返回可用译文")
+        return result
 
     def _run(self, text: str, task_id: int, use_cache: bool = True, raw: bool = False) -> None:
         try:
@@ -217,9 +247,9 @@ class Translator(QObject):
             pass  # 被新请求作废，静默丢弃
 
     def _run_image(self, image_b64: str, task_id: int,
-                   followup_prompt: str | None = None) -> None:
+                   followup_prompt: str | None = None, use_cache: bool = True) -> None:
         try:
-            self._run_image_inner(image_b64, task_id, followup_prompt)
+            self._run_image_inner(image_b64, task_id, followup_prompt, use_cache)
         except _TaskCancelled:
             pass
 
@@ -231,6 +261,7 @@ class Translator(QObject):
             self.failed.emit("缺少 openai 库，请 pip install openai", task_id)
             return
 
+        self._check_active(task_id)
         cfg = self._cfg_getter()
         primary = resolve_endpoint(cfg)
         if not primary[0] or not primary[2]:
@@ -240,10 +271,12 @@ class Translator(QObject):
             self.failed.emit("未配置 API Key，请到托盘菜单 → 设置中填写", task_id)
             return
 
-        if use_cache:
-            cached = self._cache_get(cfg, text)
+        cache_enabled = cfg.get("general", {}).get("history_enabled", True)
+        if use_cache and cache_enabled:
+            cached = self._cache_get(cfg, text, raw=raw)
             if cached is not None:
                 logger.info("cache hit (task %s)", task_id)
+                self._check_active(task_id)
                 self.finished.emit(cached, task_id)
                 return
 
@@ -255,10 +288,13 @@ class Translator(QObject):
 
         try:
             result = self._stream_once(primary, messages, timeout, task_id, proxy)
+        except _TaskCancelled:
+            raise
         except Exception as e:
             primary_err = e
         else:
-            self._cache_put(cfg, text, result)
+            if cache_enabled:
+                self._cache_put(cfg, text, result, raw=raw)
             self.finished.emit(result, task_id)
             return
 
@@ -267,9 +303,12 @@ class Translator(QObject):
             self.failed.emit(self._friendly_error(primary_err, primary[0]), task_id)
             return
 
+        self._check_active(task_id)
         self.fallback_started.emit(task_id)
         try:
             result = self._stream_once(fb, messages, timeout, task_id, proxy)
+        except _TaskCancelled:
+            raise
         except Exception as e:
             self.failed.emit(
                 f"主服务失败：{self._friendly_error(primary_err, primary[0])}\n"
@@ -278,17 +317,17 @@ class Translator(QObject):
             )
             return
         logger.info("主服务失败已由备用服务完成翻译（task %s）", task_id)
-        self._cache_put(cfg, text, result)
         self.finished.emit(result, task_id)
 
     def _run_image_inner(self, image_b64: str, task_id: int,
-                         followup_prompt: str | None = None) -> None:
+                         followup_prompt: str | None = None, use_cache: bool = True) -> None:
         try:
             from openai import OpenAI  # noqa: F401 —— 与 _make_client 保持同一入口报缺库
         except ImportError:
             self.failed.emit("缺少 openai 库，请 pip install openai", task_id)
             return
 
+        self._check_active(task_id)
         cfg = self._cfg_getter()
         base_url, api_key, model = resolve_vision_endpoint(cfg)
         if not base_url:
@@ -306,7 +345,9 @@ class Translator(QObject):
         try:
             ocr_text = self._stream_once(
                 (base_url, api_key, model), build_ocr_messages(image_b64),
-                timeout, task_id, get_proxy(cfg))
+                timeout, task_id, get_proxy(cfg), emit_chunks=False)
+        except _TaskCancelled:
+            raise
         except Exception as e:
             self.failed.emit(self._friendly_error(e, base_url), task_id)
             return
@@ -314,17 +355,19 @@ class Translator(QObject):
         if not ocr_text:
             self.failed.emit("未能从图片中识别出文字（截图区域可能没有文本）", task_id)
             return
+        self._check_active(task_id)
         self.ocr_text_ready.emit(ocr_text, task_id)
 
         # 阶段二：默认走文本翻译链；给了 followup_prompt 则走 raw 指令链
         # （截图术语解释：识别文本填进术语解释模板）
         if followup_prompt:
-            self._run_inner(followup_prompt.format(text=ocr_text),
-                            task_id, use_cache=True, raw=True)
+            self._run_inner(render_text_template(followup_prompt, ocr_text),
+                            task_id, use_cache=use_cache, raw=True)
         else:
-            self._run_inner(ocr_text, task_id, use_cache=True)
+            self._run_inner(ocr_text, task_id, use_cache=use_cache)
 
-    def _test_run(self, on_ok, on_fail, endpoint: tuple[str, str, str] | None) -> None:
+    def _test_run(self, on_ok, on_fail, endpoint: tuple[str, str, str] | None,
+                  proxy: str | None = None) -> None:
         base_url = ""
         try:
             if endpoint is None:
@@ -334,7 +377,8 @@ class Translator(QObject):
                 raise ValueError("API 地址 / 模型未填写")
             if not api_key:
                 raise ValueError("API Key 为空")
-            proxy = get_proxy(self._cfg_getter())
+            if proxy is None:
+                proxy = get_proxy(self._cfg_getter())
             client = _make_client(endpoint, 20, 0, proxy=proxy)
             resp = client.chat.completions.create(
                 model=model,
@@ -349,21 +393,21 @@ class Translator(QObject):
     # ---------------------------------------------------------------- 缓存
 
     @staticmethod
-    def _cache_get(cfg: dict, text: str) -> str | None:
+    def _cache_get(cfg: dict, text: str, *, raw: bool = False) -> str | None:
         try:
             from app.db import database
 
-            row = database.get_cached_translation(cache_key(cfg, text))
+            row = database.get_cached_translation(cache_key(cfg, text, raw=raw))
             return row
         except Exception:
             return None  # 缓存层故障不影响翻译主流程
 
     @staticmethod
-    def _cache_put(cfg: dict, text: str, result: str) -> None:
+    def _cache_put(cfg: dict, text: str, result: str, *, raw: bool = False) -> None:
         try:
             from app.db import database
 
-            database.put_cached_translation(cache_key(cfg, text), text, result)
+            database.put_cached_translation(cache_key(cfg, text, raw=raw), "", result)
         except Exception:
             pass
 

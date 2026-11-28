@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Property, QSize, Qt
-from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import QAbstractButton, QPushButton, QSizePolicy
 
 from app.ui.icons import get_icon

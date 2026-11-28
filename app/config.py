@@ -98,19 +98,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     "term": {
         "enabled": True,
+        "auto_archive": True,
         "hotkey": "alt+e",          # 术语解释热键（划词后触发向引擎提问）；留空 = 禁用
     },
-    "prompts": {
-        # 模板留空 = 用 main 内置默认；{text} = 原文占位符。
-        # 作用域：网页引擎全部 payload + 术语解释模式（两引擎）；
-        # API 模式的划词/截图翻译自定义走 translate.custom_prompt（见翻译服务页）
-        "translate_study": "",
-        "translate_concise": "",
-        "ocr_study": "",
-        "ocr_concise": "",
-        "ocr_term": "",
-        "term": "",
-    },
+    "prompts": {"term": ""},
     "capture": {
         "prefer_uia": True,         # False = 直接走剪贴板模拟
         "clipboard_wait_ms": 400,
@@ -119,12 +110,6 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "enabled": True,
         "model": "glm-4v-flash",    # 视觉模型（智谱免费）；地址与 Key 复用 provider 主服务
         "hotkey": "alt+q",          # OCR 截图热键（keyboard 库格式）；留空 = 禁用
-    },
-    "webai": {
-        "enabled": False,           # 网页版引擎（免费额度）：启用后划词/截图改走内嵌网页
-        "site": "deepseek",         # 站点；当前仅 deepseek
-        "auto_terms": True,         # 自动把【术语】段/术语解释收录进生词本（总开关）
-        "instruction_refresh_n": 8, # 同指令连续任务每 N 条强制重注入（防长会话格式漂移）
     },
     "tts": {
         "enabled": True,
@@ -168,9 +153,13 @@ def deep_merge(base: dict, override: dict) -> dict:
     """递归合并：override 里的值覆盖 base，缺失键回退 base 默认值。"""
     out = copy.deepcopy(base)
     for k, v in (override or {}).items():
-        if isinstance(v, dict) and isinstance(out.get(k), dict):
-            out[k] = deep_merge(out[k], v)
-        else:
+        current = out.get(k)
+        if isinstance(current, dict):
+            if isinstance(v, dict):
+                out[k] = deep_merge(current, v)
+        elif current is None or isinstance(v, type(current)) or (
+            isinstance(current, float) and type(v) is int
+        ):
             out[k] = copy.deepcopy(v)
     return out
 
@@ -178,12 +167,26 @@ def deep_merge(base: dict, override: dict) -> dict:
 _lock = threading.Lock()
 
 
+def _normalize_config(cfg: dict) -> dict:
+    cfg = copy.deepcopy(cfg)
+    legacy_web = cfg.pop("webai", None)
+    if isinstance(legacy_web, dict) and isinstance(legacy_web.get("auto_terms"), bool):
+        term = cfg.setdefault("term", {})
+        if isinstance(term, dict):
+            term.setdefault("auto_archive", legacy_web["auto_terms"])
+    prompts = cfg.get("prompts")
+    if isinstance(prompts, dict):
+        for key in ("translate_study", "translate_concise", "ocr_study", "ocr_concise", "ocr_term"):
+            prompts.pop(key, None)
+    return deep_merge(DEFAULT_CONFIG, cfg)
+
+
 def load_config(path: Path = CONFIG_PATH) -> dict:
     user: dict = {}
     try:
         if path.exists():
             user = json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
+    except (ValueError, OSError):
         # 配置损坏时不让它挡启动，回退默认并保留坏文件备查
         try:
             path.rename(path.with_suffix(".json.bak"))
@@ -191,7 +194,7 @@ def load_config(path: Path = CONFIG_PATH) -> dict:
             pass
     if not isinstance(user, dict):
         user = {}
-    return deep_merge(DEFAULT_CONFIG, user)
+    return _normalize_config(user)
 
 
 def save_config(cfg: dict, path: Path = CONFIG_PATH) -> None:
@@ -199,7 +202,7 @@ def save_config(cfg: dict, path: Path = CONFIG_PATH) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".json.tmp")
         tmp.write_text(
-            json.dumps(deep_merge(DEFAULT_CONFIG, cfg), ensure_ascii=False, indent=2),
+            json.dumps(_normalize_config(cfg), ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
         tmp.replace(path)

@@ -62,10 +62,19 @@ def export_rows_csv(rows: list[dict[str, Any]], path: Path, columns: list[str]) 
         writer.writeheader()
         for r in rows:
             flat = {
-                c: r.get(c).replace("\n", " ") if isinstance(r.get(c), str) else r.get(c)
+                c: _csv_cell(r.get(c))
                 for c in columns
             }
             writer.writerow(flat)
+
+
+def _csv_cell(value: Any) -> Any:
+    if not isinstance(value, str):
+        return value
+    value = value.replace("\r", " ").replace("\n", " ")
+    if value.lstrip().startswith(("=", "+", "-", "@", "＝", "＋", "－", "＠")):
+        return "'" + value
+    return value
 
 
 HISTORY_COLUMNS = ["created_at", "source_text", "translated", "source_app"]
@@ -73,7 +82,7 @@ VOCAB_COLUMNS = ["created_at", "word", "note", "context"]
 
 
 def export_history_csv(path: Path, search: str = "", source_app: str = "") -> int:
-    rows = database.list_history(search=search, source_app=source_app)
+    rows = database.list_history(limit=None, search=search, source_app=source_app)
     export_rows_csv(rows, path, HISTORY_COLUMNS)
     return len(rows)
 

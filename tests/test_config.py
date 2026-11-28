@@ -40,3 +40,15 @@ def test_provider_presets_shape():
         assert preset["base_url"] is not None and preset["label"], name
         if name != "custom":
             assert preset["model"], f"{name} missing default model"
+
+
+def test_legacy_web_preference_migrates_to_term_settings(tmp_path):
+    path = tmp_path / "config.json"
+    path.write_text(
+        '{"webai":{"enabled":true,"auto_terms":false}, "prompts":{"term":"Explain {text}","ocr_term":"legacy"}}',
+        encoding="utf-8",
+    )
+    cfg = load_config(path)
+    assert cfg["term"]["auto_archive"] is False
+    assert cfg["prompts"] == {"term": "Explain {text}"}
+    assert "webai" not in cfg

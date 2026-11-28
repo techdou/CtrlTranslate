@@ -115,3 +115,15 @@ def test_wal_mode_enabled(tmp_path: Path):
         timeout_ms = conn.execute("PRAGMA busy_timeout").fetchone()[0]
     assert mode.lower() == "wal"
     assert timeout_ms == 2000
+
+
+def test_export_history_preserves_all_matching_rows(tmp_path, monkeypatch):
+    from app.core.vocabulary import export_history_csv
+
+    monkeypatch.setattr(database, "DB_PATH", tmp_path / "export.db")
+    for i in range(205):
+        database.add_history(f"source {i}", "result", "reader")
+    database.add_history("excluded", "result", "other")
+    path = tmp_path / "history.csv"
+    assert export_history_csv(path, source_app="reader") == 205
+    assert len(path.read_text(encoding="utf-8-sig").splitlines()) == 206

@@ -271,3 +271,17 @@ def test_backup_service_end_to_end(qapp, db, fake_httpx2):
     assert put_client, "no PUT performed"
     body = put_client[-1].__dict__["bodies"][0].decode("utf-8")
     assert '"version": 1' in body and '"hello"' in body
+
+
+def test_restore_rolls_back_both_sections(db, monkeypatch):
+    def fail(*_):
+        raise RuntimeError("second section failed")
+
+    monkeypatch.setattr(database, "_import_vocabulary", fail)
+    snap = {
+        "version": 1, "vocabulary": [],
+        "history": [{"source_text": "sample", "translated": "translation", "created_at": "2026-01-01 00:00:00"}],
+    }
+    with pytest.raises(RuntimeError, match="second section failed"):
+        backup.apply_snapshot(snap, db)
+    assert database.list_history(db_path=db) == []

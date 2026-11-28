@@ -31,7 +31,7 @@ permissions:
   contents: write   # gh release 创建/上传需要写权限
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.tagName || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -41,6 +41,9 @@ jobs:
       QT_QPA_PLATFORM: offscreen
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tagName || github.ref_name }}
+          fetch-depth: 0
 
       - uses: actions/setup-python@v5
         with:
@@ -51,8 +54,18 @@ jobs:
       # （app/__init__.py 无三方依赖，装依赖前即可校验）
       - name: Version gate (tag == app.__version__)
         shell: bash
+        env:
+          TAG: ${{ inputs.tagName || github.ref_name }}
         run: |
-          TAG="${{ inputs.tagName || github.ref_name }}"
+          set -e
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid release tag"
+            exit 1
+          fi
+          if [[ "$(git rev-parse HEAD)" != "$(git rev-parse "refs/tags/$TAG^{commit}")" ]]; then
+            echo "::error::Checked-out commit differs from release tag"
+            exit 1
+          fi
           PYVER=$(python -c "from app import __version__; print(__version__)")
           if [[ "v$PYVER" != "$TAG" ]]; then
             echo "::error::tag $TAG 与 app/__version__=$PYVER 不一致——先 bump 版本号再打 tag"
@@ -62,30 +75,28 @@ jobs:
           echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
 
       - name: Install dependencies
-        run: pip install -r requirements.txt pytest pyinstaller
+        run: python -m pip install -r requirements.txt pytest==9.1.1 pyinstaller==6.22.2
 
-      # 质量门 2：测试全绿才打包（重试防 PySide6 退出阶段偶发崩溃，同 tests.yml）
       - name: Test gate
-        shell: pwsh
-        run: |
-          for ($i = 1; $i -le 3; $i++) {
-            python -m pytest tests/ -q
-            if ($LASTEXITCODE -eq 0) { exit 0 }
-            Write-Host "::warning::pytest attempt $i exited $LASTEXITCODE（teardown 偶发崩溃），重试"
-          }
-          exit $LASTEXITCODE
+        run: python -m pytest tests/ -q
 
-      - name: Build (onedir, WebEngine included)
+      - name: Build (onedir)
         run: python -m PyInstaller --noconfirm --clean CtrlTranslate.spec
 
       - name: Sanity check build outputs
         shell: pwsh
         run: |
-          foreach ($p in @("dist\CtrlTranslate\CtrlTranslate.exe",
-                           "dist\CtrlTranslate\_internal\PySide6\QtWebEngineProcess.exe",
-                           "dist\CtrlTranslate\_internal\PySide6\resources\icudtl.dat")) {
-            if (-not (Test-Path $p)) { throw "missing build output: $p" }
+          $root = "dist\CtrlTranslate"
+          if (-not (Test-Path "$root\CtrlTranslate.exe")) { throw "missing application executable" }
+          if (-not (Get-ChildItem "$root\_internal" -Recurse -Filter "Qt6Core.dll")) {
+            throw "missing Qt runtime"
           }
+          if (Get-ChildItem "$root\_internal" -Recurse -Filter "*WebEngine*") {
+            throw "unexpected WebEngine files in the application"
+          }
+
+      - name: Launch packaged application
+        run: python scripts/smoke_package.py "dist/CtrlTranslate/CtrlTranslate.exe"
 
       # ── SignPath 代码签名（core exe）─────────────────────────────────────
       # 未配置 SIGNPATH_ORGANIZATION_ID（申请未批/未配置）时整段自动跳过，
@@ -125,10 +136,16 @@ jobs:
       - name: Build installer
         shell: pwsh
         run: |
-          $iscc = Get-Command iscc -ErrorAction SilentlyContinue
-          if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\iscc.exe" }
+          $iscc = (Get-Command iscc.exe -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) {
+            $iscc = Get-ChildItem -Path $env:ProgramFiles,${env:ProgramFiles(x86)} -Directory -Filter 'Inno Setup *' |
+              ForEach-Object { Join-Path $_.FullName 'ISCC.exe' } |
+              Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
+              Select-Object -First 1
+          }
+          if (-not $iscc) { throw 'Inno Setup compiler not found' }
           & $iscc "/DAppVersion=$env:APP_VERSION" installer\installer.iss
-          if ($LASTEXITCODE -ne 0) { exit 1 }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build portable zip
         shell: pwsh
@@ -171,11 +188,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -e
-          if ! gh release view "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" \
-              --title "$RELEASE_TAG — CtrlTranslate" --generate-notes --verify-tag
+          INSTALLER="dist/installer/CtrlTranslate-Setup-$APP_VERSION.exe"
+          PORTABLE="dist/CtrlTranslate-Portable-$APP_VERSION.zip"
+          test -s "$INSTALLER"
+          test -s "$PORTABLE"
+          if gh release view "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "$INSTALLER" "$PORTABLE" -R "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$RELEASE_TAG" "$INSTALLER" "$PORTABLE" -R "$GITHUB_REPOSITORY" \
+              --title "CtrlTranslate $RELEASE_TAG" --notes-from-tag --verify-tag
           fi
-          gh release upload "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" \
-            "dist/installer/CtrlTranslate-Setup-$APP_VERSION.exe" \
-            "dist/CtrlTranslate-Portable-$APP_VERSION.zip" \
-            --clobber

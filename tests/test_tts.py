@@ -86,27 +86,33 @@ def qapp():
     yield app
 
 
-def test_stop_sets_sapi_stop_flag(qapp):
-    """stop() 只置旗标（worker 线程内消费）——主线程不再跨套间调 COM Skip。"""
+def test_stop_invalidates_queued_playback(qapp, monkeypatch):
+    import threading
+    from unittest.mock import Mock
     from app.core.tts import TTSService
 
     svc = TTSService(lambda: {})
-    assert svc._sapi_stop is False
+    job = svc._job = threading.Event()
+    playback = Mock()
+    monkeypatch.setattr(svc._player, "play", playback)
     svc.stop()
-    assert svc._sapi_stop is True
+    svc._play_file("any.mp3", 1.0, job)
+    assert job.is_set()
+    playback.assert_not_called()
 
 
-def test_speak_clears_stale_stop_flag(qapp):
-    """新播报不被上一轮的中断请求立即掐断：speak 先 stop 再清旗标。"""
-    from app.core.tts import TTSService
+def test_speak_passes_global_proxy(qapp, monkeypatch):
+    from unittest.mock import Mock
+    from app.core import tts
 
-    svc = TTSService(lambda: {"tts": {"enabled": False}})   # disabled：不起线程
-    svc._sapi_stop = True
-    svc.speak("hello")
-    assert svc._sapi_stop is False
+    cfg = {"network": {"proxy": "http://proxy.invalid:8080"}, "tts": {"engine": "edge"}}
+    svc = tts.TTSService(lambda: cfg)
+    constructor = Mock()
+    monkeypatch.setattr(tts.threading, "Thread", constructor)
+    assert svc.speak("example")
+    assert constructor.call_args.kwargs["args"][2] == cfg["network"]["proxy"]
+    svc.stop()
 
-
-# ---------------------------------------------------------------- 缓存 LRU 清理
 
 def test_cleanup_tts_cache_deletes_oldest_beyond_cap(monkeypatch, tmp_path):
     """目录总量超上限时按 mtime 从旧到新删，最新文件保留。"""

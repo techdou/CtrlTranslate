@@ -45,19 +45,28 @@ def snapshot_to_json(snap: dict) -> str:
     return json.dumps(snap, ensure_ascii=False)
 
 
+def _validate_snapshot(snap: dict) -> None:
+    if not isinstance(snap, dict) or snap.get("version") != SNAPSHOT_VERSION:
+        raise ValueError("无法识别的备份文件版本")
+    for section in ("history", "vocabulary"):
+        rows = snap.get(section, [])
+        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+            raise ValueError(f"备份记录格式无效（{section}）")
+        if any(not isinstance(row.get("created_at"), str) or not row["created_at"] for row in rows):
+            raise ValueError(f"备份记录缺少创建时间（{section}）")
+
+
 def snapshot_from_json(text: str) -> dict:
     snap = json.loads(text)
-    if not isinstance(snap, dict) or snap.get("version") != SNAPSHOT_VERSION:
-        raise ValueError(f"无法识别的备份文件（version={snap.get('version') if isinstance(snap, dict) else '?'}）")
+    _validate_snapshot(snap)
     return snap
 
 
 def apply_snapshot(snap: dict, db_path=None) -> dict:
-    """合并导入快照到本地库，返回统计。幂等：同一快照恢复两次不会翻倍。"""
-    if not isinstance(snap, dict) or snap.get("version") != SNAPSHOT_VERSION:
-        raise ValueError("无法识别的备份文件")
-    imported_h, skipped_h = database.import_history(snap.get("history") or [], db_path)
-    imported_v = database.import_vocabulary(snap.get("vocabulary") or [], db_path)
+    """Merge a snapshot in a single database transaction."""
+    _validate_snapshot(snap)
+    imported_h, skipped_h, imported_v = database.import_snapshot_rows(
+        snap.get("history", []), snap.get("vocabulary", []), db_path)
     return {
         "history_imported": imported_h,
         "history_skipped": skipped_h,
@@ -186,6 +195,19 @@ class BackupService(QObject):
 
     def fetch_snapshot(self, wcfg: WebDavConfig, proxy: str = "") -> None:
         threading.Thread(target=self._run_action, args=("restore_fetch", wcfg, proxy), daemon=True).start()
+
+    def restore_snapshot(self, snap: dict) -> None:
+        threading.Thread(target=self._restore_snapshot, args=(snap,), daemon=True).start()
+
+    def _restore_snapshot(self, snap: dict) -> None:
+        try:
+            stats = apply_snapshot(snap)
+            message = (f"已导入 {stats['history_imported']} 条历史、{stats['vocabulary_imported']} 个生词"
+                       f"（跳过 {stats['history_skipped']} 条重复历史）")
+            self.action_result.emit("restore_apply", True, message)
+        except Exception as e:
+            logger.warning("restore failed: %s", e)
+            self.action_result.emit("restore_apply", False, f"恢复失败：{e}")
 
     # ---- 内部 ----
 

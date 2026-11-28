@@ -16,7 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from PySide6.QtCore import QPoint, QTimer  # noqa: E402
+from PySide6.QtCore import QPoint, QRect, QTimer  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 OUT = ROOT / "docs" / "screenshots"
@@ -41,16 +41,11 @@ SNAP_POS = QPoint(80, 80)  # 统一落位，避免依赖鼠标位置
 
 def make_popup(qapp, theme: str):
     from app.config import DEFAULT_CONFIG
-    from app.core.translator import Translator
-    from app.core.tts import TTSService
     from app.ui.popup import TranslatePopup
 
     cfg = copy.deepcopy(DEFAULT_CONFIG)
     cfg["popup"]["theme"] = theme
-    tr = Translator(lambda: cfg)
-    tts = TTSService(lambda: cfg)
-    pop = TranslatePopup(lambda: cfg, tts, tr)
-    return pop
+    return TranslatePopup(lambda: cfg, tts=None)
 
 
 def _snap(widget, qapp, path: Path) -> None:
@@ -71,20 +66,22 @@ def _save(widget, path: Path) -> None:
 
 def snap_popup(qapp, theme: str, name: str) -> None:
     pop = make_popup(qapp, theme)
-    pop._translator.translate = lambda text, use_cache=True, raw=False: (setattr(pop, "_task_id", 99) or 99)  # mock：不发真实请求
-
-    if name.endswith("loading"):
-        pop.show_translation(DEMO_SOURCE, "clipboard")  # 走真实产品路径（含 120 字符截断）
-    elif name.endswith("done"):
-        tid = pop.show_translation(DEMO_SOURCE, "clipboard")
-        pop.on_chunk("梯度下降算法", tid)
-        pop.on_done(DEMO_RESULT, tid)
-    elif name.endswith("error"):
-        pop.show_message("翻译失败：API Key 无效或没有权限（401），请检查 Key 与所选服务商是否匹配")
-    elif name.endswith("pinned"):
-        tid = pop.show_translation(DEMO_SOURCE, "clipboard")
-        pop.on_done(DEMO_RESULT, tid)
-        pop.btn_pin.setChecked(True)
+    task = 99
+    if name in ("ocr_recognizing", "ocr_translating", "ocr_done"):
+        area = QRect(140, 140, 300, 70)
+        pop.show_translation("", task, method="ocr", selection_area=area, recognizing=True)
+        if name != "ocr_recognizing":
+            pop.show_recognized_text(DEMO_SOURCE, task, kind="translate")
+        if name == "ocr_done":
+            pop.on_done(DEMO_RESULT, task)
+    elif name == "error":
+        pop.show_message("请在设置的「翻译服务」中填写 API Key。", open_settings=True)
+    else:
+        pop.show_translation(DEMO_SOURCE, task)
+        if name in ("done", "pinned"):
+            pop.on_done(DEMO_RESULT, task)
+        if name == "pinned":
+            pop.btn_pin.setChecked(True)
     # done/error/pinned 不再固定 resize——让 _fit_height 的自适应尺寸原样入图
     pop.move(SNAP_POS)
     pop.show()
@@ -154,6 +151,8 @@ def main() -> None:
         snap_popup(qapp, theme, "done")
         snap_popup(qapp, theme, "error")
         snap_popup(qapp, theme, "pinned")
+        for name in ("ocr_recognizing", "ocr_translating", "ocr_done"):
+            snap_popup(qapp, theme, name)
         snap_settings(qapp, theme, 0)
         snap_library(qapp, theme)
     print("saved to", OUT)

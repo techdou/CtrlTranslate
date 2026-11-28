@@ -46,7 +46,7 @@ def test_build_messages_concise_mode():
 
 def test_build_messages_custom_prompt_overrides():
     msgs = build_messages({"translate": {"custom_prompt": "只翻译为法语：{text}"}}, "hi")
-    assert msgs[0]["content"] == "只翻译为法语：{text}"
+    assert msgs[0]["content"] == "只翻译为法语：hi"
 
 
 def test_friendly_error_classification():
@@ -480,3 +480,32 @@ def test_cache_key_changes_with_translation_settings():
     assert cache_key(base, "txt") != cache_key(other_model, "txt")
     other_mode = {"provider": {"model": "m1"}, "translate": {"mode": "concise", "custom_prompt": ""}}
     assert cache_key(base, "txt") != cache_key(other_mode, "txt")
+
+
+def test_canceled_primary_does_not_start_fallback(qapp, monkeypatch):
+    from copy import deepcopy
+    from unittest.mock import Mock
+    from app.core import translator
+
+    cfg = deepcopy(CFG)
+    cfg["provider"]["fallback"] = {"base_url": "https://backup.invalid", "api_key": "test", "model": "fallback"}
+    engine = translator.Translator(lambda: cfg)
+
+    def cancel(*_args):
+        engine.cancel_all()
+        raise translator._TaskCancelled
+
+    stream = Mock(side_effect=cancel)
+    monkeypatch.setattr(engine, "_stream_once", stream)
+    engine._run("text", 0, use_cache=False)
+    stream.assert_called_once()
+
+
+def test_cache_namespaces_provider_and_raw_message():
+    from copy import deepcopy
+    from app.core.translator import cache_key
+
+    changed = deepcopy(CFG)
+    changed["provider"]["base_url"] = "https://different.invalid"
+    assert cache_key(changed, "same") != cache_key(CFG, "same")
+    assert cache_key(CFG, "same", raw=True) != cache_key(CFG, "same")

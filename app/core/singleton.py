@@ -13,8 +13,11 @@ from __future__ import annotations
 
 import logging
 import os
+import tempfile
+import time
+from pathlib import Path
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, QLockFile, Signal
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
 logger = logging.getLogger("ctrltrans.singleton")
@@ -40,6 +43,9 @@ class SingleInstance(QObject):
     def __init__(self, app_name: str = "CtrlTranslate", parent: QObject | None = None):
         super().__init__(parent)
         self._key = instance_key(app_name)
+        lock_path = Path(tempfile.gettempdir()) / f"{self._key}.lock"
+        self._lock = QLockFile(str(lock_path))
+        self._lock.setStaleLockTime(0)
         self._server: QLocalServer | None = None
         self._notify_sock: QLocalSocket | None = None  # 唤醒 socket 引用，防 GC 抢跑
 
@@ -48,22 +54,18 @@ class SingleInstance(QObject):
         return self._server is not None
 
     def acquire(self) -> bool:
-        """尝试成为主实例。True = 本实例是主实例（或锁服务异常的宽容放行）。"""
-        probe = QLocalSocket()
-        probe.connectToServer(self._key)
-        if probe.waitForConnected(100):  # 已有实例在监听（等待短：本机管道即连即达）
-            probe.disconnectFromServer()
+        """持有进程锁并建立唤醒服务后返回 True。"""
+        if self._server is not None:
+            return True
+        # Windows allows multiple QLocalServers to listen on the same pipe name.
+        if not self._lock.tryLock(0):
             return False
         server = QLocalServer(self)
         if not server.listen(self._key):
-            # 竞态：probe 与 listen 之间刚好有实例建好 server；重探一次
-            probe2 = QLocalSocket()
-            probe2.connectToServer(self._key)
-            if probe2.waitForConnected(100):
-                probe2.disconnectFromServer()
-                return False
             logger.error("single-instance listen failed: %s", server.errorString())
-            return True  # 宽容放行：锁不住不拦启动
+            self._lock.unlock()
+            server.deleteLater()
+            return False
         self._server = server
         self._server.newConnection.connect(self._on_new_connection)
         return True
@@ -75,8 +77,14 @@ class SingleInstance(QObject):
         Windows 下服务端尚未读取的缓冲数据随之丢弃（踩过：信号正常到达
         但 readAll 恒空）。断开后再延迟释放。"""
         sock = QLocalSocket()
-        sock.connectToServer(self._key)
-        if sock.waitForConnected(1000):
+        deadline = time.monotonic() + 1
+        while time.monotonic() < deadline:
+            sock.connectToServer(self._key)
+            if sock.waitForConnected(100):
+                break
+            sock.abort()
+            time.sleep(0.02)
+        if sock.state() == QLocalSocket.LocalSocketState.ConnectedState:
             sock.write(b"activate\n")
             sock.waitForBytesWritten(1000)
             sock.flush()
@@ -94,6 +102,7 @@ class SingleInstance(QObject):
             self._server.close()
             self._server.deleteLater()
             self._server = None
+            self._lock.unlock()
 
     # ---------------------------------------------------------------- 内部
 
