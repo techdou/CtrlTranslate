@@ -87,7 +87,7 @@ class IconButton(QPushButton):
     """
 
     def __init__(self, icon_name: str, tooltip: str, *, fg: str, hover: str,
-                 size: int = 16, parent=None):
+                 size: int = 16, label: str = "", parent=None):
         super().__init__(parent)
         self._icon_name = icon_name
         self._base_fg = fg   # set_colors 维护的常态色；状态色（停止/实心星）不覆盖它
@@ -97,7 +97,12 @@ class IconButton(QPushButton):
         self._color_anim = None
         self._bounce_anim = None
         self.setToolTip(tooltip)
-        self.setFixedSize(size + 18, size + 14)  # 图标 + 紧凑留白，视觉比文字按钮轻
+        self.setAccessibleName(label or tooltip)
+        self.setFixedHeight(size + 14)
+        if label:
+            self.setText(label)
+        else:
+            self.setFixedWidth(size + 18)
         self._apply_icon(fg)
 
     # ---- 对外 ----

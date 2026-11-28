@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QRadioButton,
     QScrollArea,
+    QSizePolicy,
     QSlider,
     QSpinBox,
     QStackedWidget,
@@ -79,6 +80,7 @@ class SettingsDialog(QDialog):
 
         p = palette(self.cfg["popup"]["theme"])
         self.nav = QListWidget()
+        self._nav_rows: dict[str, int] = {}
         self._nav_icon_names: list[str] = []
         for key, label, icon_name in [
             ("provider", "翻译服务", "languages"),
@@ -88,10 +90,11 @@ class SettingsDialog(QDialog):
             ("data", "历史与数据", "database"),
             ("backup", "数据备份", "cloud-upload"),
         ]:
+            self._nav_rows[key] = self.nav.count()
             self.nav.addItem(QListWidgetItem(get_icon(icon_name, p["text_dim"]), label))
             self._nav_icon_names.append(icon_name)
         self.nav.setIconSize(QSize(16, 16))
-        self.nav.setFixedWidth(196)
+        self.nav.setFixedWidth(168)
 
         self.pages.addWidget(self._page_provider())
         self.pages.addWidget(self._page_tts())
@@ -224,6 +227,19 @@ class SettingsDialog(QDialog):
         # 布局完成后补指示条初始定位（构造期 visualItemRect 还没算出有效矩形）
         QTimer.singleShot(0, lambda: self._move_nav_indicator(self.nav.currentRow(), False))
 
+    def focus_configuration(self, page: str) -> None:
+        self.nav.setCurrentRow(self._nav_rows[page])
+        if page == "trigger":
+            field = self.cb_ocr_model
+        elif not self.ed_base_url.text().strip() or not self.cb_model.currentText().strip():
+            self.btn_advanced.setChecked(True)
+            field = self.ed_base_url if not self.ed_base_url.text().strip() else self.cb_model
+        else:
+            field = self.ed_api_key
+        scroll = self.pages.currentWidget()
+        scroll.ensureWidgetVisible(field)
+        field.setFocus()
+
     # ---------------------------------------------------------------- 各页
 
     def _page_provider(self) -> QWidget:
@@ -236,17 +252,20 @@ class SettingsDialog(QDialog):
             self.cb_preset.addItem(label, key)
         current = p.get("name", "zhipu")
         _select_combo(self.cb_preset, current)  # findData 找不到时保持第 0 项
-        self.cb_preset.currentIndexChanged.connect(self._on_preset_changed)
-
         self.ed_base_url = QLineEdit(p["base_url"])
         self.cb_model = QComboBox()
         self.cb_model.setEditable(True)
-        preset = PROVIDER_PRESETS[current]
+        preset = PROVIDER_PRESETS[self.cb_preset.currentData()]
         self.cb_model.addItems(preset["models"] or [p["model"]])
         self.cb_model.setCurrentText(p["model"])
 
         self.ed_api_key = QLineEdit(p["api_key"])
+        self.ed_api_key.setPlaceholderText("粘贴 API Key")
         self.ed_api_key.setEchoMode(QLineEdit.EchoMode.Password)
+        self.key_link = QLabel()
+        self.key_link.setOpenExternalLinks(True)
+        self.key_link.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByMouse |
+                                              Qt.TextInteractionFlag.LinksAccessibleByKeyboard)
         self.btn_eye = QPushButton("显示")
         self.btn_eye.setCheckable(True)
         self.btn_eye.setFixedWidth(52)
@@ -260,6 +279,7 @@ class SettingsDialog(QDialog):
         key_row.addWidget(self.btn_eye)
 
         self.btn_test = QPushButton("测试连接")
+        self.btn_test.setObjectName("secondaryAction")
         self.lbl_test = _hint("")
         self.btn_test.clicked.connect(self._test_connection)
         test_row = QHBoxLayout()
@@ -333,18 +353,34 @@ class SettingsDialog(QDialog):
         self.ed_proxy.setPlaceholderText("http://127.0.0.1:7890 —— OpenRouter / Gemini 等需代理的服务商；留空 = 直连")
         lbl_proxy_hint = _hint("翻译与语音合成出站请求共用；仅支持 http(s) 代理地址")
 
-        main_card = self._card(vbox, "主服务（OpenAI 兼容）")
-        main_card.addRow("服务商预设", self.cb_preset)
-        main_card.addRow("API 地址", self.ed_base_url)
-        main_card.addRow("模型", self.cb_model)
+        main_card = self._card(vbox, "服务连接")
+        main_card.addRow("服务商", self.cb_preset)
         main_card.addRow("API Key", _wrap_h(key_row))
+        main_card.addRow("", self.key_link)
         main_card.addRow("", _wrap_h(test_row))
-        main_card.addRow("翻译模式", self.rb_study)
-        main_card.addRow("", self.rb_concise)
-        main_card.addRow("", lbl_mode_hint)
-        main_card.addRow("自定义 Prompt", self.ed_prompt)
 
-        fb_card = self._card(vbox, "备用服务（可选）")
+        mode_card = self._card(vbox, "译文内容")
+        mode_card.addRow(self.rb_study)
+        mode_card.addRow(self.rb_concise)
+        mode_card.addRow(lbl_mode_hint)
+
+        self.btn_advanced = QPushButton()
+        self.btn_advanced.setObjectName("disclosure")
+        self.btn_advanced.setCheckable(True)
+        self.btn_advanced.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        vbox.addWidget(self.btn_advanced)
+        advanced = QWidget()
+        advanced_layout = QVBoxLayout(advanced)
+        advanced_layout.setContentsMargins(0, 0, 0, 0)
+        advanced_layout.setSpacing(vbox.spacing())
+        vbox.addWidget(advanced)
+
+        endpoint_card = self._card(advanced_layout, "主服务参数")
+        endpoint_card.addRow("API 地址", self.ed_base_url)
+        endpoint_card.addRow("模型", self.cb_model)
+        endpoint_card.addRow("自定义提示词", self.ed_prompt)
+
+        fb_card = self._card(advanced_layout, "备用服务（可选）")
         fb_card.addRow("预设（填表模板）", self.cb_fb_preset)
         fb_card.addRow("备用 API 地址", self.ed_fb_url)
         fb_card.addRow("备用模型", self.cb_fb_model)
@@ -352,12 +388,25 @@ class SettingsDialog(QDialog):
         fb_card.addRow("", _wrap_h(fb_test_row))
         fb_card.addRow("", lbl_fb_hint)
 
-        net_card = self._card(vbox, "网络")
+        net_card = self._card(advanced_layout, "网络")
         net_card.addRow("请求超时", self.sp_timeout)
         net_card.addRow("", lbl_timeout_hint)
         net_card.addRow("代理地址", self.ed_proxy)
         net_card.addRow("", lbl_proxy_hint)
 
+        def set_advanced(expanded: bool) -> None:
+            advanced.setVisible(expanded)
+            self.btn_advanced.setText("进阶设置  ▴" if expanded else "进阶设置  ▾")
+            self.btn_advanced.setAccessibleName("收起进阶设置" if expanded else "展开进阶设置")
+
+        self.btn_advanced.toggled.connect(set_advanced)
+        self.btn_advanced.setChecked(self.cb_preset.currentData() == "custom")
+        set_advanced(self.btn_advanced.isChecked())
+        self._sync_key_link()
+        self.cb_preset.currentIndexChanged.connect(self._on_preset_changed)
+        for signal in (self.ed_api_key.textChanged, self.ed_base_url.textChanged,
+                       self.cb_model.currentTextChanged, self.ed_proxy.textChanged):
+            signal.connect(self.lbl_test.clear)
         vbox.addStretch(1)
         return _scroll(page)
 
@@ -773,6 +822,16 @@ class SettingsDialog(QDialog):
         self.cb_model.clear()
         self.cb_model.addItems(preset["models"] or [])
         self.cb_model.setCurrentText(preset["model"])
+        self.lbl_test.clear()
+        self._sync_key_link()
+        if key == "custom":
+            self.btn_advanced.setChecked(True)
+
+    def _sync_key_link(self) -> None:
+        url = PROVIDER_PRESETS[self.cb_preset.currentData()]["api_key_url"]
+        color = palette(self.cfg["popup"]["theme"])["accent"]
+        self.key_link.setText(f'<a href="{url}" style="color: {color}">获取 API Key ↗</a>' if url else "")
+        self.key_link.setVisible(bool(url))
 
     def _on_fb_preset_changed(self, index: int) -> None:
         preset = PROVIDER_PRESETS.get(self.cb_fb_preset.currentData())
@@ -811,20 +870,18 @@ class SettingsDialog(QDialog):
             self.ed_api_key.text().strip(),
             self.cb_model.currentText().strip(),
         )
+        self.lbl_test.setStyleSheet("")
         self.lbl_test.setText("测试中…")
         self.btn_test.setEnabled(False)
 
-        def ok(msg):
-            self.lbl_test.setText(msg)
-            self.lbl_test.setStyleSheet(f"color: {palette(self.cfg['popup']['theme'])['accent']}")
+        def finish(msg, ok: bool) -> None:
+            if self.lbl_test.text():
+                self._set_result_label(self.lbl_test, msg, ok)
             self.btn_test.setEnabled(True)
 
-        def fail(msg):
-            self.lbl_test.setText(msg)
-            self.lbl_test.setStyleSheet(f"color: {palette(self.cfg['popup']['theme'])['error']}")
-            self.btn_test.setEnabled(True)
-
-        self._translator.test_connection(ok, fail, endpoint=endpoint, proxy=self.ed_proxy.text().strip())
+        self._translator.test_connection(
+            lambda msg: finish(msg, True), lambda msg: finish(msg, False),
+            endpoint=endpoint, proxy=self.ed_proxy.text().strip())
 
     def _open_data_dir(self) -> None:
         from PySide6.QtGui import QDesktopServices

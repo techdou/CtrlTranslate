@@ -224,7 +224,8 @@ class CtrlApp(QObject):
         message = configuration_error(self.cfg, image=image)
         if message is None:
             return True
-        self.popup.show_message(message, keep_context=keep_context, open_settings=True)
+        page = "trigger" if image and configuration_error(self.cfg) is None else "provider"
+        self.popup.show_message(message, keep_context=keep_context, settings_page=page)
         return False
 
     def _submit(self, request: TranslationRequest, *, force: bool = False) -> None:
@@ -359,15 +360,17 @@ class CtrlApp(QObject):
 
     # ---------------------------------------------------------------- 窗口
 
-    def open_settings(self) -> None:
-        if self._settings is not None:
-            self._settings.raise_()
-            return
-        dlg = SettingsDialog(self.cfg, self.translator, backup=self.backup)
-        dlg.config_saved.connect(self.on_config_saved)
-        dlg.finished.connect(lambda _=0: self._settings_closed())
-        self._settings = dlg
-        dlg.show()
+    def open_settings(self, page: str = "") -> None:
+        if self._settings is None:
+            dlg = SettingsDialog(self.cfg, self.translator, backup=self.backup)
+            dlg.config_saved.connect(self.on_config_saved)
+            dlg.finished.connect(lambda _=0: self._settings_closed())
+            self._settings = dlg
+            dlg.show()
+        self._settings.raise_()
+        if page:
+            self._settings.activateWindow()
+            self._settings.focus_configuration(page)
 
     def _settings_closed(self) -> None:
         self._settings = None

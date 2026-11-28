@@ -7,10 +7,10 @@
 - 朗读中的按钮变为「停止」，再点即停
 - 错误态：错误文案进正文区（可选中复制），无关按钮隐藏
 动效契约（时长/曲线全部取 theme.MOTION 令牌，禁写裸数字）：
-- 出现 = show_animated()：淡入 + 上浮 8px；消失 = close_animated()：淡出后 hide
+- 出现 = show_animated()：淡入 + 短距离上浮；消失 = close_animated()：淡出后 hide
 - 流式长高 = _fit_height() → _animate_height_to()：围绕锚点平滑生长（翻转侧向上长）
 - on_done 两段式：纯译文先平滑长高，术语块延迟追加再小幅长高
-- loading = 骨架条呼吸（motion.breathe 正弦）；错误 = 窗口微 shake 一次
+- loading = 骨架条呼吸（motion.breathe 正弦）
 """
 
 from __future__ import annotations
@@ -18,7 +18,6 @@ from __future__ import annotations
 import ctypes
 import html
 import logging
-import math
 import os
 import sys
 from ctypes import wintypes
@@ -60,7 +59,10 @@ else:
     _user32 = None
 
 MOUSE_DOWN_MESSAGES = {0x0201, 0x0204, 0x0207, 0x020B}
-SOURCE_PREVIEW_LIMIT = 120
+SOURCE_PADDING_X = 8
+HEADER_SPACING = 8
+RESULT_PADDING_X = 8
+RESULT_PADDING_Y = 2
 # 弹窗离锚点的偏移 + SHADOW.margin 一起构成视觉间距（此前无阴影边距时是 24）
 CURSOR_OFFSET = 12
 RESULT_GROW_RATIO = 0.45  # 译文区高度上限 = 锚点屏可用高度的比例；小屏 120px 兜底
@@ -86,7 +88,7 @@ def _derived_fs(fs: int) -> tuple[int, int]:
 
 class TranslatePopup(QWidget):
     retry_requested = Signal(int, str)
-    settings_requested = Signal()
+    settings_requested = Signal(str)
     _outside_pressed = Signal(int)
 
     def __init__(self, cfg_getter, tts, parent: QWidget | None = None):
@@ -123,6 +125,8 @@ class TranslatePopup(QWidget):
         self._grow_timer.timeout.connect(self._fit_height)
         self._terms: list[tuple[str, str]] = []  # 当前译文的术语表，☆ 链接收藏用
         self._placeholder_active = False  # loading 占位生效中，首块 chunk 需替换而非追加
+        self._message_active = False
+        self._settings_page = ""
         self._source_expanded = False  # 原文预览展开全文中
         self._source_prefix = "原文"   # 当前预览的标题行（含取词方式后缀）
         # 动效句柄：动画对象必须被持有（无引用会被 GC 中途停止）
@@ -130,7 +134,6 @@ class TranslatePopup(QWidget):
         self._close_anim = None   # 消失：淡出
         self._grow_anim = None    # 高度平滑生长
         self._breathe_anim = None  # loading 骨架呼吸
-        self._shake_anim = None   # 错误抖动
         self._status_fade = None  # flash 状态淡入/淡出
         # on_done 两段式：纯译文先长高，术语块 dur_grow 后追加
         self._terms_timer = QTimer(self)
@@ -179,11 +182,11 @@ class TranslatePopup(QWidget):
         root.addWidget(self._shell)
 
         box = QVBoxLayout(self._shell)
-        box.setContentsMargins(14, 12, 14, 12)
+        box.setContentsMargins(12, 12, 12, 12)
         box.setSpacing(8)
 
         head = QHBoxLayout()
-        head.setSpacing(8)
+        head.setSpacing(HEADER_SPACING)
         # 只读可滚动的原文预览：超长原文可展开看全文（QLabel 不可滚，120 字后无处看全）
         self.source_label = QTextBrowser()
         self.source_label.setObjectName("sourcePreview")
@@ -196,6 +199,7 @@ class TranslatePopup(QWidget):
         self.source_label.setReadOnly(True)
         head.addWidget(self.source_label, 1)
         self._head_spacer = QWidget()
+        self._head_spacer.setObjectName("headSpacer")
         self._head_spacer.hide()
         head.addWidget(self._head_spacer, 1)
 
@@ -250,28 +254,34 @@ class TranslatePopup(QWidget):
         self.status_label.setGraphicsEffect(self._status_effect)
         box.addWidget(self.status_label)
 
-        btns = QHBoxLayout()
+        self._actions = btns = QHBoxLayout()
         btns.setSpacing(4)
         fg, accent = self._p["text_dim"], self._p["accent"]
         self.btn_speak_source = IconButton(
-            "volume-2", "朗读原文（朗读中再点停止）", fg=fg, hover=accent)
+            "volume-2", "朗读原文（朗读中再点停止）", fg=fg, hover=accent, label="读原文")
         self.btn_speak_trans = IconButton(
-            "volume-2", "朗读译文（朗读中再点停止）", fg=fg, hover=accent)
-        self.btn_star = IconButton("star", "收藏到生词本", fg=fg, hover=accent)
+            "volume-2", "朗读译文（朗读中再点停止）", fg=fg, hover=accent, label="读译文")
+        self.btn_star = IconButton("star", "收藏整段原文到生词本", fg=fg, hover=accent)
         # 复制是最高频动作：保留主按钮实底，图标用 accent_text 色
         self.btn_copy = IconButton(
             "copy", "复制译文", fg=self._p["accent_text"], hover=self._p["accent_text"])
         self.btn_copy.setObjectName("primary")
         self.btn_retry = IconButton("rotate-cw", "重试（绕过缓存强制重译）", fg=fg, hover=accent)
-        for b in (self.btn_speak_source, self.btn_speak_trans, self.btn_star,
-                  self.btn_copy, self.btn_retry):
+        for b in (self.btn_speak_source, self.btn_speak_trans, self.btn_star, self.btn_retry):
             btns.addWidget(b)
-        btns.addStretch(1)
-        self.btn_settings = QPushButton("打开设置")
+        self.btn_settings = QPushButton("配置翻译服务")
+        self.btn_settings.setObjectName("primary")
         self.btn_settings.hide()
-        self.btn_settings.clicked.connect(self.settings_requested.emit)
+        self.btn_settings.clicked.connect(lambda: self.settings_requested.emit(self._settings_page))
         self.btn_settings.clicked.connect(self.close_animated)
         btns.addWidget(self.btn_settings)
+        self.btn_recover = QPushButton("重试")
+        self.btn_recover.setObjectName("primary")
+        self.btn_recover.hide()
+        self.btn_recover.clicked.connect(self._retry)
+        btns.addWidget(self.btn_recover)
+        btns.addStretch(1)
+        btns.addWidget(self.btn_copy)
         box.addLayout(btns)
 
         self.btn_speak_source.clicked.connect(
@@ -295,10 +305,11 @@ class TranslatePopup(QWidget):
         self.setStyleSheet(f"""
             TranslatePopup {{ background: transparent; }}
             #shell {{
-                background: {p['bg']};
+                background: {p['panel']};
                 border: 1px solid {p['border']};
-                border-radius: {RADIUS['md']}px;
+                border-radius: {RADIUS['lg']}px;
             }}
+            QWidget#headSpacer {{ background: transparent; }}
             QLabel {{ background: transparent; border: none; }}
             QLabel#skBar {{
                 background: {p['border']};
@@ -310,36 +321,39 @@ class TranslatePopup(QWidget):
             #sourcePreview {{
                 background: {p['source_bg']};
                 border-radius: {RADIUS['sm']}px;
-                padding: 6px 8px;
+                padding: 6px {SOURCE_PADDING_X}px;
                 font-size: {fs_small}px;
                 color: {p['text_dim']};
             }}
             QTextBrowser {{
                 background: transparent; border: none;
+                padding: {RESULT_PADDING_Y}px {RESULT_PADDING_X}px;
                 font-size: {fs}px; color: {p['text']};
                 selection-background-color: {p['accent']};
             }}
-            /* 图标按钮：幽灵风（无边框，hover 淡底），形状归 QSS、图标着色归
-               IconButton 自身。全局 QPushButton 规则仍命中它（focus 粗框要去掉）。 */
             IconButton {{
                 background: transparent;
-                border: none;
+                border: 1px solid transparent;
                 border-radius: {RADIUS['sm']}px;
-                padding: 0px;
+                padding: 0px 2px;
+                font-size: {min(fs_small, 14)}px;
             }}
             IconButton:hover {{ background: {p['panel2']}; }}
             IconButton:pressed {{ background: {p['panel2']}; }}
-            IconButton:focus {{ border: none; padding: 0px; }}
+            IconButton:focus {{ border-color: {p['accent']}; }}
             IconButton:disabled {{ background: transparent; }}
             IconButton#primary {{ background: {p['accent']}; }}
-            IconButton#primary:hover {{ background: {p['accent_hover']}; }}
+            IconButton#primary:hover, IconButton#primary:pressed {{ background: {p['accent_hover']}; }}
+            IconButton#primary:focus {{ border-color: {p['accent_text']}; }}
         """)
         for b in (self.btn_speak_source, self.btn_speak_trans, self.btn_star,
                   self.btn_retry, self.btn_pin, self.btn_expand, self.btn_close):
             b.set_colors(p["text_dim"], p["accent"])
         self.btn_copy.set_colors(p["accent_text"], p["accent_text"])
         # 主题/字号变化后按当前内容重排高度；空窗口回到基线（各展示路径会自行重设）
-        if self.result_view.toPlainText().strip():
+        if self._message_active:
+            self._fit_message()
+        elif self.result_view.toPlainText().strip():
             self._fit_height()
         else:
             self.result_view.setFixedHeight(60)
@@ -347,7 +361,7 @@ class TranslatePopup(QWidget):
     # ---------------------------------------------------------------- 生命周期
 
     def show_animated(self) -> None:
-        """三条展示路径的统一入口：淡入 + 从下方 8px 上浮。
+        """从下方轻微上浮并淡入。
 
         用 setWindowOpacity 而非 QGraphicsOpacityEffect——后者对带
         StaysOnTop 的顶层窗口在 Windows 上有渲染回退风险。"""
@@ -383,6 +397,7 @@ class TranslatePopup(QWidget):
             return
         if self._close_anim is not None:
             return
+        self._task_id = -1  # 已开始关闭，忽略后续翻译回调对浮层的更新
         if self._show_anim is not None:
             self._show_anim.stop()
             self._show_anim = None
@@ -393,21 +408,6 @@ class TranslatePopup(QWidget):
         self._close_anim = animate(
             self.setWindowOpacity, start, 0.0, MOTION["dur_out"], "OutQuad",
             done=self.hide)
-
-    def _shake(self) -> None:
-        """错误反馈：窗口水平微抖一次（衰减正弦），只用于错误态。"""
-        if not self.isVisible():
-            return
-        if self._shake_anim is not None:
-            self._shake_anim.stop()
-        base_x, base_y = self.x(), self.y()
-        px = MOTION["shake_px"]
-
-        def _apply(v: float) -> None:
-            # sin(v·3π)·(1-v)：先右后左各一次，幅度衰减到 0
-            self.move(base_x + round(px * math.sin(v * 3 * math.pi) * (1 - v)), base_y)
-
-        self._shake_anim = animate(_apply, 0.0, 1.0, MOTION["shake_ms"], "Linear")
 
     def _show_skeleton(self) -> None:
         """loading 骨架：宽度递减的圆角灰条 + 呼吸（正弦透明度循环）。"""
@@ -434,57 +434,71 @@ class TranslatePopup(QWidget):
         self.result_view.setVisible(True)
 
     def _set_source_preview(self, source: str, prefix: str) -> None:
-        """折叠态原文预览：超上限截断并显示「展开」图标钮。
-
-        prefix 行渲染为小一号 dim 字（"原文 · 取词：UIA"是元信息不是内容），
-        头部视觉重量让给译文。"""
+        """按可用宽度显示一行原文，溢出时提供省略号和展开入口。"""
         self._source = source
         self.source_label.show()
         self._head_spacer.hide()
         self._source_expanded = False
         self._source_prefix = prefix
-        truncated = len(source) > SOURCE_PREVIEW_LIMIT
+        width = (self._content_width() - self.btn_pin.width() - self.btn_close.width() - 2 * HEADER_SPACING
+                 - 2 * SOURCE_PADDING_X - 2 * int(self.source_label.document().documentMargin()))
+        line = " ".join(source.split())
+        metrics = self.source_label.fontMetrics()
+        truncated = metrics.horizontalAdvance(line) > width or line != source.strip()
+        if truncated:
+            width -= self.btn_expand.width() + HEADER_SPACING
+        text = metrics.elidedText(line, Qt.TextElideMode.ElideRight, width)
         self.btn_expand.set_icon("chevron-down")
-        self.btn_expand.setToolTip("查看全文")
+        self.btn_expand.setToolTip("查看原文全文")
+        self.btn_expand.setAccessibleName("查看原文全文")
         self.btn_expand.setVisible(truncated)
-        text = source[:SOURCE_PREVIEW_LIMIT] + ("…" if truncated else "")
         fs_tiny = max(self._fs - 4, 10)
         self.source_label.setHtml(
             f"<div style='font-size:{fs_tiny}px;color:{self._p['text_dim']};'>"
             f"{html.escape(prefix)}</div>"
             f"<div style='margin-top:1px;'>{html.escape(text)}</div>")
-        self.source_label.setMaximumHeight(64)
+        self.source_label.setMaximumHeight(max(56, self._fs * 3 + 12))
+        self.source_label.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
 
     def _toggle_source_expand(self) -> None:
         """展开/收起全文：展开后内部滚动，窗口随内容重排。"""
         self._source_expanded = not self._source_expanded
         if self._source_expanded:
             self.btn_expand.set_icon("chevron-up")
-            self.btn_expand.setToolTip("收起")
+            self.btn_expand.setToolTip("收起原文")
+            self.btn_expand.setAccessibleName("收起原文")
             fs_tiny = max(self._fs - 4, 10)
+            full_text = html.escape(self._source).replace("\n", "<br/>")
             self.source_label.setHtml(
                 f"<div style='font-size:{fs_tiny}px;color:{self._p['text_dim']};'>"
                 f"{html.escape(self._source_prefix)}</div>"
-                f"<div style='margin-top:1px;'>{html.escape(self._source)}</div>")
+                f"<div style='margin-top:1px;'>{full_text}</div>")
             self.source_label.setMaximumHeight(160)
+            self.source_label.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         else:
             self._set_source_preview(self._source, self._source_prefix)
-        self.adjustSize()
-        self._fit_height()
+        if self._message_active:
+            self._fit_message()
+        else:
+            self.adjustSize()
+            self._fit_height()
 
     def _reset_for_show(self, selection_area: QRect | None = None) -> None:
         self._task_id = self._retry_task = -1
+        self._message_active = False
         self._dismiss_generation += 1
         self._dragged = False
         self._selection_area = selection_area
         self._anchor = selection_area.center() if selection_area is not None else QCursor.pos()
         self._loading_timer.stop()
         self._status_timer.stop()
-        for attr in ("_grow_anim", "_shake_anim"):
-            anim = getattr(self, attr)
-            if anim is not None:
-                anim.stop()
-                setattr(self, attr, None)
+        self._grow_timer.stop()
+        if self._grow_anim is not None:
+            self._grow_anim.stop()
+            self._grow_anim = None
+        self.btn_settings.hide()
+        self.btn_recover.hide()
+        self._actions.setContentsMargins(0, 0, 0, 0)
 
     def show_translation(self, source: str, task_id: int, *, method: str = "",
                          kind: str = "translate", selection_area: QRect | None = None,
@@ -509,7 +523,6 @@ class TranslatePopup(QWidget):
         self._loading_hint.setText(self._loading_phase)
         self._loading_timer.start()
         self._set_status("")
-        self.btn_settings.hide()
         self.btn_speak_source.setVisible(bool(source))
         for button in (self.btn_speak_trans, self.btn_star, self.btn_copy, self.btn_retry):
             button.hide()
@@ -537,7 +550,6 @@ class TranslatePopup(QWidget):
         self._terms_timer.stop()
         self._reset_for_show()
         self._placeholder_active = False
-        self.btn_settings.hide()
         self._set_source_preview(source, "原文")
         self.source_label.setVisible(True)
         self._hide_skeleton()
@@ -555,11 +567,15 @@ class TranslatePopup(QWidget):
         self.show_animated()
         self._start_auto_close(cfg)
 
-    def show_message(self, message: str, error: bool = True,
-                     keep_context: bool = False, open_settings: bool = False) -> None:
+    def show_message(self, message: str, error: bool = True, keep_context: bool = False,
+                     settings_page: str = "") -> None:
         p = self._p
         if keep_context:
             self._task_id = -1
+            self._grow_timer.stop()
+            if self._grow_anim is not None:
+                self._grow_anim.stop()
+                self._grow_anim = None
         else:
             self._reset_for_show()
             self._source = ""
@@ -567,28 +583,58 @@ class TranslatePopup(QWidget):
         self._terms = []
         self._terms_timer.stop()
         self._placeholder_active = False
+        self._message_active = True
         if not keep_context:
             self.source_label.setPlainText("")
             self.source_label.hide()
             self._head_spacer.show()
-        self.btn_expand.setVisible(False)
+            self.btn_expand.hide()
         self._loading_timer.stop()
+        self._auto_close_timer.stop()
         self._hide_skeleton()
-        self.result_view.setFixedHeight(60)  # 同 show_translation：清掉上次残留的 fixed 高度
-        # 错误是此刻唯一重要的信息：进正文区、可选中复制；无关按钮隐藏
-        self.result_view.setHtml(f"<div style='color:{p['error']};'>{html.escape(message)}</div>")
-        self._set_status("")
-        for b in (self.btn_speak_source, self.btn_speak_trans, self.btn_star, self.btn_copy):
+        color = p["error"] if error else p["text"]
+        self.result_view.setHtml(f"<div style='color:{color};'>{html.escape(message)}</div>")
+        if self._status_fade is not None:
+            self._status_fade.stop()
+        self._status_timer.stop()
+        self.status_label.hide()
+        for b in (self.btn_speak_source, self.btn_speak_trans, self.btn_star, self.btn_copy, self.btn_retry):
             b.setVisible(False)
-        self.btn_retry.setVisible(keep_context and self._retry_task >= 0)
-        self.btn_retry.setEnabled(keep_context)
-        self.btn_settings.setVisible(open_settings)
+        self._actions.setContentsMargins(RESULT_PADDING_X + int(self.result_view.document().documentMargin()), 0, 0, 0)
+        self._settings_page = settings_page
+        self.btn_settings.setText("配置截图识别" if settings_page == "trigger" else "配置翻译服务")
+        self.btn_recover.setVisible(keep_context and self._retry_task >= 0 and not settings_page)
+        self.btn_settings.setVisible(bool(settings_page))
 
-        self._fit_height()
-        self.show_animated()
+        was_visible = self.isVisible()
+        if self._show_anim is not None:
+            self._show_anim.stop()
+            self._show_anim = None
+        self._fit_message()
+        if was_visible and self._close_anim is None:
+            self.setWindowOpacity(self._target_opacity)
+        else:
+            self.show_animated()
         logger.info("popup showing message: %s", message[:60])
-        if error:  # 抖动等出现动画播完再开始，避免两个位移动画打架
-            QTimer.singleShot(MOTION["dur_in"], self._shake)
+
+    def _content_width(self) -> int:
+        outer = self.layout().contentsMargins()
+        inner = self._shell.layout().contentsMargins()
+        return self.minimumWidth() - outer.left() - outer.right() - inner.left() - inner.right()
+
+    def _fit_message(self) -> None:
+        """以当前错误态的布局定尺寸，避免带入上一状态的空白高度。"""
+        width = self.minimumWidth()
+        text_width = self._content_width() - 2 * RESULT_PADDING_X
+        # QTextBrowser 会在布局完成前把实时文档的宽度改回旧视口宽度。
+        doc = self.result_view.document().clone()
+        doc.setTextWidth(text_width)
+        max_height = int(self._avail_geometry().height() * RESULT_GROW_RATIO)
+        self.result_view.setFixedHeight(min(int(doc.size().height()) + 2 * RESULT_PADDING_Y + 2, max_height))
+        height = self.sizeHint().height()
+        self.resize(width, height)
+        if not self._dragged:
+            self.move(*self._placement(width, height, self._avail_geometry()))
 
     def _avail_geometry(self):
         """锚点所在屏的可用区域（已扣任务栏）；锚点屏失效时回退主屏。"""
@@ -800,9 +846,11 @@ class TranslatePopup(QWidget):
                 self._mouse_hook.start()
         if on:
             self.btn_pin.set_icon("pin-filled", self._p["accent"])
+            self.btn_pin.setAccessibleName("取消钉住")
             self.btn_pin.setToolTip("已钉住：点击其他程序不再关闭")
         else:
             self.btn_pin.set_icon("pin")
+            self.btn_pin.setAccessibleName("钉住")
             self.btn_pin.setToolTip("钉住：弹窗不再因点击其他程序而关闭")
 
     # ---------------------------------------------------------------- 杂项
@@ -947,7 +995,7 @@ class TranslatePopup(QWidget):
             self._tts.stop()
         # 在途动画全部终止（stop 不触发 finished，无误回调），句柄清空
         for attr in ("_show_anim", "_close_anim", "_grow_anim",
-                     "_breathe_anim", "_shake_anim", "_status_fade"):
+                     "_breathe_anim", "_status_fade"):
             anim = getattr(self, attr)
             if anim is not None:
                 anim.stop()

@@ -16,16 +16,14 @@ MOTION = {
     "dur_mask_in": 80,      # 截图遮罩淡入上限——慢了耽误截图手感
     "breathe_ms": 1200,     # loading 骨架呼吸周期
     "ease_std": "OutCubic",     # 出现/生长标准曲线
-    "slide_in": 8,          # 出现时的上浮位移 px
-    "shake_px": 4,          # 错误抖动幅度 px
-    "shake_ms": 160,        # 错误抖动时长
+    "slide_in": 6,          # 出现时的上浮位移 px
 }
 
 # ---- 浮层阴影令牌（只用于弹窗/遮罩这类浮层）----
 SHADOW = {"blur": 28, "alpha": 70, "dy": 4, "margin": 20}
 
-# ---- 圆角令牌（此前 6/10px 散落各处字面量）：xs=骨架条等微元素，sm=常规控件，md=浮层窗口 ----
-RADIUS = {"xs": 4, "sm": 6, "md": 10}
+# ---- 圆角令牌：微元素、控件、分组、浮层 ----
+RADIUS = {"xs": 4, "sm": 8, "md": 12, "lg": 16}
 
 DARK = {
     "name": "dark",
@@ -84,7 +82,6 @@ def build_qss(p: dict) -> str:
     QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QComboBox:focus {{
         border-color: {p['accent']};
     }}
-    QComboBox::drop-down {{ border: none; width: 22px; }}
     QComboBox QAbstractItemView {{
         background: {p['panel']};
         border: 1px solid {p['border']};
@@ -121,8 +118,24 @@ def build_qss(p: dict) -> str:
         border: none;
         font-weight: 600;
     }}
-    QPushButton#primary:hover {{ background: {p['accent_hover']}; }}
+    QPushButton#primary:hover, QPushButton#primary:pressed {{ background: {p['accent_hover']}; }}
     QPushButton#primary:focus {{ border: 2px solid {p['accent_text']}; }}
+    QPushButton#secondaryAction:enabled {{
+        background: {p['panel2']};
+        color: {p['accent']};
+        font-weight: 600;
+    }}
+    QPushButton#disclosure {{
+        text-align: left;
+        color: {p['text_dim']};
+        background: transparent;
+        border-color: transparent;
+    }}
+    QPushButton#disclosure:hover, QPushButton#disclosure:checked {{
+        color: {p['accent']};
+        background: {p['panel2']};
+    }}
+    QPushButton#disclosure:focus {{ border-color: {p['accent']}; }}
     QCheckBox {{ spacing: 8px; }}
     QCheckBox::indicator {{
         width: 15px; height: 15px;
@@ -138,12 +151,12 @@ def build_qss(p: dict) -> str:
     QRadioButton::indicator {{
         width: 14px; height: 14px;
         border: 1px solid {p['border']};
-        border-radius: 7px;
+        border-radius: 8px;
         background: {p['panel']};
     }}
     QRadioButton::indicator:checked {{
-        border: 3px solid {p['accent']};
-        background: {p['panel']};
+        border-color: {p['accent']};
+        background: {p['accent']};
     }}
     QSlider::groove:horizontal {{
         height: 4px; background: {p['border']}; border-radius: 2px;
@@ -199,7 +212,7 @@ def build_qss(p: dict) -> str:
         border: 1px solid {p['border']};
         border-radius: {RADIUS['md']}px;
     }}
-    QFrame#card QLabel {{ background: transparent; border: none; }}
+    QFrame#card QLabel, QFrame#card QRadioButton {{ background: transparent; border: none; }}
     QWidget#rowWrap {{ background: transparent; }}
     QLabel#cardTitle {{
         font-weight: 600; font-size: 14px;
@@ -207,8 +220,8 @@ def build_qss(p: dict) -> str:
     }}
     QTableWidget {{
         background: {p['panel']};
+        alternate-background-color: {p['bg']};
         border: 1px solid {p['border']};
-        gridline-color: {p['border']};
         selection-background-color: {p['panel2']};
     }}
     QTableWidget::item:hover {{ background: {p['panel2']}; }}

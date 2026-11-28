@@ -46,6 +46,9 @@ class LibraryWindow(QMainWindow):
         self.tabs = QTabWidget()
         self.tab_history = self._build_table(["时间", "原文", "译文", "来源"])
         self.tab_vocab = self._build_table(["时间", "词/原文", "笔记", "上下文"])
+        history_header = self.tab_history.horizontalHeader()
+        history_header.setSectionResizeMode(3, QHeaderView.ResizeMode.Interactive)
+        history_header.resizeSection(3, 116)
         self.tabs.addTab(self.tab_history, "翻译历史")
         self.tabs.addTab(self.tab_vocab, "生词本")
         self.tab_history.cellDoubleClicked.connect(
@@ -60,6 +63,7 @@ class LibraryWindow(QMainWindow):
             get_icon("search", palette(theme)["text_dim"]),
             QLineEdit.ActionPosition.LeadingPosition)
         self.ed_search.returnPressed.connect(self.refresh)
+        self.ed_search.textChanged.connect(lambda text: self.refresh() if not text.strip() else None)
         self.cb_source = QComboBox()
         self.cb_source.addItem("全部来源", "")
         self.cb_source.currentIndexChanged.connect(lambda _i: self.refresh())
@@ -105,7 +109,9 @@ class LibraryWindow(QMainWindow):
         table.setSelectionBehavior(QAbstractItemView.SelectRows)
         table.setWordWrap(False)  # 长文本截断入 tooltip，行高统一利于扫读
         table.verticalHeader().setVisible(False)
-        table.verticalHeader().setDefaultSectionSize(40)  # 行高给呼吸感，扫读不挤
+        table.verticalHeader().setDefaultSectionSize(40)
+        table.setShowGrid(False)
+        table.setAlternatingRowColors(True)
         header = table.horizontalHeader()
         header.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         header.setStretchLastSection(False)
@@ -170,10 +176,12 @@ class LibraryWindow(QMainWindow):
                 table.setItem(r, c, item)
 
     def _show_placeholder(self, table: QTableWidget, rows: list[dict], text: str) -> None:
+        old = getattr(table, "_placeholder", None)
+        if old is not None:
+            old.hide()
+            old.deleteLater()
+            table._placeholder = None
         if rows:
-            if getattr(table, "_placeholder", None):
-                table._placeholder.deleteLater()
-                table._placeholder = None
             return
         p = palette(self.theme)
         # 空态 = 大图标 + 指引文案的纵向容器（单个灰字太单薄），居中、不挡表格交互

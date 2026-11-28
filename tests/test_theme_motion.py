@@ -20,7 +20,7 @@ def test_palette_keys_consistent():
 
 def test_motion_tokens_complete():
     needed = {"dur_in", "dur_out", "dur_grow", "dur_micro", "dur_fade_status",
-              "breathe_ms", "ease_std", "slide_in", "shake_px", "shake_ms",
+              "breathe_ms", "ease_std", "slide_in",
               "dur_mask_in"}
     assert needed <= set(MOTION)
     # 消失要快于出现（拖泥带水的退出最伤手感）
@@ -29,7 +29,7 @@ def test_motion_tokens_complete():
 
 def test_shadow_radius_tokens_complete():
     assert set(SHADOW) == {"blur", "alpha", "dy", "margin"}
-    assert set(RADIUS) == {"xs", "sm", "md"}
+    assert set(RADIUS) == {"xs", "sm", "md", "lg"}
 
 
 def test_radius_tokens_used_in_qss():

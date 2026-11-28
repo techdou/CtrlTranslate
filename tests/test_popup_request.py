@@ -49,14 +49,71 @@ def test_failed_screenshot_has_retry_even_without_text(popup):
     popup.retry_requested.connect(lambda tid, source: seen.append((tid, source)))
     popup.show_translation("", 42, recognizing=True)
     popup.on_error("识别失败", 42)
-    popup.btn_retry.click()
+    assert not popup.btn_recover.isHidden()
+    popup.btn_recover.click()
     assert seen == [(42, "")]
+
+
+def test_first_message_fits_content_and_goes_to_service_settings(popup):
+    seen = []
+    popup.settings_requested.connect(seen.append)
+    popup.show_message("请填写 API Key。", settings_page="provider")
+
+    assert popup.width() == DEFAULT_CONFIG["popup"]["width"]
+    assert popup.height() == popup.sizeHint().height() < 180
+    assert popup.result_view.verticalScrollBar().maximum() == 0
+    assert not popup.btn_settings.isHidden()
+    popup.btn_settings.click()
+    assert seen == ["provider"]
+
+    popup.show_translation("A prism splits light.", 43)
+    popup.on_error("请求超时。", 43)
+    assert "A prism splits light." in popup.source_label.toPlainText()
+    assert popup.btn_settings.isHidden()
+    assert not popup.btn_recover.isHidden()
+    popup.show_translation("A prism splits light.", 44)
+    assert popup.btn_recover.isHidden()
+
+
+def test_first_message_is_readable_in_narrow_large_font_popup(qapp):
+    cfg = deepcopy(DEFAULT_CONFIG)
+    cfg["popup"].update({"width": 320, "font_size": 22})
+    popup = TranslatePopup(lambda: cfg, tts=None)
+    popup.show_message("请在设置的「翻译服务」中填写 API Key。", settings_page="provider")
+    qapp.processEvents()
+    assert popup.width() == 320
+    assert popup.result_view.document().size().height() <= popup.result_view.viewport().height()
+    assert popup.result_view.verticalScrollBar().maximum() == 0
+    popup.hide()
+
+
+def test_source_preview_marks_truncation_and_can_show_full_text(popup):
+    source = "The algorithm updates its parameters. " * 8 + "This is the end."
+    popup.show_translation(source, 45)
+    assert popup.source_label.toPlainText().endswith("…")
+    assert not popup.btn_expand.isHidden()
+    popup.btn_expand.click()
+    assert popup.source_label.toPlainText().endswith("This is the end.")
 
 
 def test_dismissed_popup_stays_hidden_on_late_error(popup):
     popup.show_translation("first", 1)
     popup.hide()
     popup.on_error("late error", 1)
+    assert not popup.isVisible()
+
+
+def test_outside_dismissal_wins_over_error_during_fade(popup):
+    popup.show_translation("first", 1)
+    popup.setWindowOpacity(1.0)
+    popup._dismiss_outside(popup._dismiss_generation)
+    closing = popup._close_anim
+    assert closing is not None
+
+    popup.on_error("late error", 1)
+    assert popup._close_anim is closing
+    closing.setCurrentTime(closing.duration())
+
     assert not popup.isVisible()
 
 
@@ -75,6 +132,16 @@ def controller(qapp):
     app.translator.translate.return_value = 100
     app.translator.translate_image.return_value = 101
     return app
+
+
+def test_configuration_hint_routes_to_the_setting_that_needs_attention(controller):
+    controller.cfg["ocr"]["model"] = ""
+    assert not controller._check_configuration(image=True)
+    assert controller.popup.show_message.call_args.kwargs["settings_page"] == "trigger"
+
+    controller.cfg["provider"]["api_key"] = ""
+    assert not controller._check_configuration(image=True)
+    assert controller.popup.show_message.call_args.kwargs["settings_page"] == "provider"
 
 
 def test_busy_capture_cannot_overwrite_source_app_or_intent(controller, monkeypatch):

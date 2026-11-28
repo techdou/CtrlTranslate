@@ -75,7 +75,7 @@ def snap_popup(qapp, theme: str, name: str) -> None:
         if name == "ocr_done":
             pop.on_done(DEMO_RESULT, task)
     elif name == "error":
-        pop.show_message("请在设置的「翻译服务」中填写 API Key。", open_settings=True)
+        pop.show_message("请在设置的「翻译服务」中填写 API Key。", settings_page="provider")
     else:
         pop.show_translation(DEMO_SOURCE, task)
         if name in ("done", "pinned"):
