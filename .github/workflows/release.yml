@@ -195,6 +195,8 @@ jobs:
           if gh release view "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" "$INSTALLER" "$PORTABLE" -R "$GITHUB_REPOSITORY" --clobber
           else
+            notes="$RUNNER_TEMP/ctrltranslate-release-notes.md"
+            git for-each-ref --format='%(contents)' "refs/tags/$RELEASE_TAG" > "$notes"
             gh release create "$RELEASE_TAG" "$INSTALLER" "$PORTABLE" -R "$GITHUB_REPOSITORY" \
-              --title "CtrlTranslate $RELEASE_TAG" --notes-from-tag --verify-tag
+              --title "CtrlTranslate $RELEASE_TAG" --notes-file "$notes" --verify-tag
           fi
