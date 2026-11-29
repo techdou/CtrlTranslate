@@ -101,6 +101,8 @@ h2 { font-size: clamp(25px, 2.5vw, 38px); line-height: 1.22; letter-spacing: -.0
 .preview-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px 22px; }
 .preview-status, .preview-intro { color: var(--muted); }
 .preview-status { font-size: 14px; }
+.preview-status a { color: var(--green); font-weight: 600; }
+.preview-status a:hover { text-decoration: underline; text-underline-offset: 4px; }
 .preview-intro { margin-top: 12px; }
 .font-previews { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px; margin-top: 26px; }
 .font-previews figure { display: flex; flex-direction: column; }
