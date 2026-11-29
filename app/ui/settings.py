@@ -27,7 +27,6 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QSlider,
-    QSpinBox,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -37,8 +36,8 @@ from app.config import PROVIDER_PRESETS
 from app.core.hotkey import format_hotkey
 from app.ui.icons import get_icon
 from app.ui.motion import animate
-from app.ui.theme import MOTION, build_qss, palette
-from app.ui.widgets import ToggleSwitch
+from app.ui.theme import MOTION, RADIUS, READING_FONTS, build_qss, palette
+from app.ui.widgets import ChevronComboBox, ChevronSpinBox, ShortcutHint, ToggleSwitch
 
 # edge-tts 常用音色（中英各留几个，够用不堆全表）
 VOICE_ZH = [
@@ -246,14 +245,14 @@ class SettingsDialog(QDialog):
         p = self.cfg["provider"]
         vbox, page = self._page("翻译服务")
 
-        self.cb_preset = QComboBox()
+        self.cb_preset = ChevronComboBox()
         for key, preset in PROVIDER_PRESETS.items():
             label = preset["label"] + ("  · 需代理" if preset["needs_proxy"] else "")
             self.cb_preset.addItem(label, key)
         current = p.get("name", "zhipu")
         _select_combo(self.cb_preset, current)  # findData 找不到时保持第 0 项
         self.ed_base_url = QLineEdit(p["base_url"])
-        self.cb_model = QComboBox()
+        self.cb_model = ChevronComboBox()
         self.cb_model.setEditable(True)
         preset = PROVIDER_PRESETS[self.cb_preset.currentData()]
         self.cb_model.addItems(preset["models"] or [p["model"]])
@@ -299,7 +298,7 @@ class SettingsDialog(QDialog):
         # ---- 备用服务（fallback）----
         fb = p.get("fallback", {})
 
-        self.cb_fb_preset = QComboBox()
+        self.cb_fb_preset = ChevronComboBox()
         for key, preset in PROVIDER_PRESETS.items():
             label = preset["label"] + ("  · 需代理" if preset["needs_proxy"] else "")
             self.cb_fb_preset.addItem(label, key)
@@ -316,7 +315,7 @@ class SettingsDialog(QDialog):
         self.cb_fb_preset.currentIndexChanged.connect(self._on_fb_preset_changed)
 
         self.ed_fb_url = QLineEdit(fb.get("base_url", ""))
-        self.cb_fb_model = QComboBox()
+        self.cb_fb_model = ChevronComboBox()
         self.cb_fb_model.setEditable(True)
         self.cb_fb_model.addItems(PROVIDER_PRESETS["zhipu"]["models"])
         self.cb_fb_model.setCurrentText(fb.get("model", ""))
@@ -344,7 +343,7 @@ class SettingsDialog(QDialog):
 
         lbl_fb_hint = _hint("主服务失败（网络 / 限流 / Key 失效）时自动用备用服务重试；三项填写完整后启用")
 
-        self.sp_timeout = QSpinBox()
+        self.sp_timeout = ChevronSpinBox()
         self.sp_timeout.setRange(10, 300)
         self.sp_timeout.setSuffix(" 秒")
         self.sp_timeout.setValue(int(self.cfg["translate"].get("timeout_s", 60)))
@@ -396,7 +395,9 @@ class SettingsDialog(QDialog):
 
         def set_advanced(expanded: bool) -> None:
             advanced.setVisible(expanded)
-            self.btn_advanced.setText("进阶设置  ▴" if expanded else "进阶设置  ▾")
+            self.btn_advanced.setText("进阶设置")
+            color = palette(self.cfg["popup"]["theme"])["text_dim"]
+            self.btn_advanced.setIcon(get_icon("chevron-up" if expanded else "chevron-down", color, 14))
             self.btn_advanced.setAccessibleName("收起进阶设置" if expanded else "展开进阶设置")
 
         self.btn_advanced.toggled.connect(set_advanced)
@@ -417,18 +418,18 @@ class SettingsDialog(QDialog):
 
         self.ck_tts = self._mk_toggle(t.get("enabled", True))
 
-        self.cb_engine = QComboBox()
+        self.cb_engine = ChevronComboBox()
         self.cb_engine.addItem("自动（在线优先，失败转系统语音）", "auto")
         self.cb_engine.addItem("仅 edge-tts 在线语音", "edge")
         self.cb_engine.addItem("仅系统语音（离线）", "sapi")
         self.cb_engine.addItem("自定义（OpenAI 兼容 TTS）", "custom")
         _select_combo(self.cb_engine, t.get("engine", "auto"))
 
-        self.cb_voice_zh = QComboBox()
+        self.cb_voice_zh = ChevronComboBox()
         self.cb_voice_zh.setEditable(True)
         self.cb_voice_zh.addItems(VOICE_ZH)
         self.cb_voice_zh.setCurrentText(t.get("voice_zh", VOICE_ZH[0]))
-        self.cb_voice_en = QComboBox()
+        self.cb_voice_en = ChevronComboBox()
         self.cb_voice_en.setEditable(True)
         self.cb_voice_en.addItems(VOICE_EN)
         self.cb_voice_en.setCurrentText(t.get("voice_en", VOICE_EN[0]))
@@ -454,17 +455,17 @@ class SettingsDialog(QDialog):
         tts_key_row.addWidget(self.ed_tts_key, 1)
         tts_key_row.addWidget(self.btn_tts_eye)
 
-        self.cb_rate = QComboBox()
+        self.cb_rate = ChevronComboBox()
         self.cb_rate.addItems(RATES)
         self.cb_rate.setCurrentText(t.get("rate", "+0%"))
 
-        self.cb_volume = QComboBox()
+        self.cb_volume = ChevronComboBox()
         self.cb_volume.addItems(VOLUMES)
         self.cb_volume.setCurrentText(t.get("volume", "+0%"))
 
         self.ck_autoplay = QCheckBox("翻译完成后自动播报")
         self.ck_autoplay.setChecked(t.get("auto_play", False))
-        self.cb_autoplay_what = QComboBox()
+        self.cb_autoplay_what = ChevronComboBox()
         self.cb_autoplay_what.addItem("播报英文原文", "source")
         self.cb_autoplay_what.addItem("播报中文译文", "translated")
         _select_combo(self.cb_autoplay_what, t.get("auto_play_what", "source"))
@@ -518,11 +519,19 @@ class SettingsDialog(QDialog):
 
         self.ck_hotkey = self._mk_toggle(tr.get("enabled", True))
 
-        self.cb_key = QComboBox()
-        self.cb_key.addItem("双击 Ctrl", "ctrl")
-        self.cb_key.addItem("双击 Alt", "alt")
-        self.cb_key.addItem("双击 Shift", "shift")
+        self.cb_key = ChevronComboBox()
+        self.cb_key.addItem("Ctrl", "ctrl")
+        self.cb_key.addItem("Alt", "alt")
+        self.cb_key.addItem("Shift", "shift")
         _select_combo(self.cb_key, tr.get("key", "ctrl"))
+        double_tap = ShortcutHint(self.cb_key)
+
+        def update_double_tap() -> None:
+            double_tap.set_shortcut(self.cb_key.currentText() if self.ck_hotkey.isChecked() else "", doubled=True)
+
+        self.cb_key.currentIndexChanged.connect(update_double_tap)
+        self.ck_hotkey.toggled.connect(update_double_tap)
+        update_double_tap()
 
         self.sl_interval = QSlider(Qt.Horizontal)
         self.sl_interval.setRange(150, 600)
@@ -532,13 +541,13 @@ class SettingsDialog(QDialog):
 
         self.ck_uia = self._mk_toggle(cap.get("prefer_uia", True))
 
-        self.sp_clip_wait = QSpinBox()
+        self.sp_clip_wait = ChevronSpinBox()
         self.sp_clip_wait.setRange(100, 1500)
         self.sp_clip_wait.setSingleStep(50)
         self.sp_clip_wait.setSuffix(" ms")
         self.sp_clip_wait.setValue(cap.get("clipboard_wait_ms", 400))
 
-        self.sp_max_chars = QSpinBox()
+        self.sp_max_chars = ChevronSpinBox()
         self.sp_max_chars.setRange(100, 20000)
         self.sp_max_chars.setSingleStep(100)
         self.sp_max_chars.setValue(self.cfg["translate"].get("max_chars", 3000))
@@ -548,20 +557,20 @@ class SettingsDialog(QDialog):
 
         self.ck_ocr = self._mk_toggle(ocr.get("enabled", True))
 
-        self.cb_ocr_model = QComboBox()
+        self.cb_ocr_model = ChevronComboBox()
         self.cb_ocr_model.setEditable(True)
         self.cb_ocr_model.addItems(["glm-4v-flash", "glm-4v-plus", "gpt-4o-mini", "gemini-2.0-flash"])
         self.cb_ocr_model.setCurrentText(ocr.get("model", "glm-4v-flash"))
 
         self.ed_ocr_hotkey = QLineEdit(format_hotkey(ocr.get("hotkey", "alt+q")))
-        self.ed_ocr_hotkey.setPlaceholderText("如 Alt+Q（大小写随意）；留空 = 禁用热键（仍可从托盘菜单触发）")
+        self.ed_ocr_hotkey.setPlaceholderText("留空关闭快捷键")
         lbl_ocr_hint = _hint("识别模型须支持图片输入，地址与密钥沿用「翻译服务」。")
 
         # ---- 术语解释 ----
         term = self.cfg.get("term", {})
         self.ck_term = self._mk_toggle(term.get("enabled", True))
         self.ed_term_hotkey = QLineEdit(format_hotkey(term.get("hotkey", "alt+e")))
-        self.ed_term_hotkey.setPlaceholderText("如 Alt+E（大小写随意）；留空 = 禁用热键（仍可从托盘菜单触发截图解释）")
+        self.ed_term_hotkey.setPlaceholderText("留空关闭快捷键")
         lbl_term_hint = _hint("选中文字后按热键可解释术语。取词失败时可框选截图。")
         self.ck_auto_terms = self._mk_toggle(term.get("auto_archive", True))
         self.ed_term_prompt = QPlainTextEdit(self.cfg.get("prompts", {}).get("term", ""))
@@ -570,7 +579,7 @@ class SettingsDialog(QDialog):
 
         sel_card = self._card(vbox, "划词翻译")
         sel_card.addRow("启用", self.ck_hotkey)
-        sel_card.addRow("触发键", self.cb_key)
+        sel_card.addRow("双击触发键", _hbox(self.cb_key, double_tap))
         sel_card.addRow("双击判定间隔", _hbox(self.sl_interval, self.lbl_interval))
 
         cap_card = self._card(vbox, "取词方式")
@@ -585,12 +594,12 @@ class SettingsDialog(QDialog):
         lbl_ocr_enable_hint = _hint("用托盘菜单或热键打开。拖动框选，松手即翻译。")
         ocr_card.addRow("", lbl_ocr_enable_hint)
         ocr_card.addRow("识别模型", self.cb_ocr_model)
-        ocr_card.addRow("截图热键", self.ed_ocr_hotkey)
+        ocr_card.addRow("截图热键", _hbox(self.ed_ocr_hotkey, _shortcut_hint(self.ed_ocr_hotkey, self.ck_ocr)))
         ocr_card.addRow("", lbl_ocr_hint)
 
         term_card = self._card(vbox, "术语解释")
         term_card.addRow("启用", self.ck_term)
-        term_card.addRow("术语解释热键", self.ed_term_hotkey)
+        term_card.addRow("术语解释热键", _hbox(self.ed_term_hotkey, _shortcut_hint(self.ed_term_hotkey, self.ck_term)))
         term_card.addRow("", lbl_term_hint)
         term_card.addRow("自动收入生词本", self.ck_auto_terms)
         term_card.addRow("术语提示词", self.ed_term_prompt)
@@ -601,14 +610,44 @@ class SettingsDialog(QDialog):
         po = self.cfg["popup"]
         vbox, page = self._page("弹窗外观")
 
-        self.cb_theme = QComboBox()
+        self.cb_theme = ChevronComboBox()
         self.cb_theme.addItem("深色", "dark")
         self.cb_theme.addItem("浅色", "light")
         _select_combo(self.cb_theme, po.get("theme", "dark"))
 
-        self.sp_font = QSpinBox()
+        self.sp_font = ChevronSpinBox()
         self.sp_font.setRange(11, 22)
         self.sp_font.setValue(po.get("font_size", 14))
+        self.sp_font.setSuffix(" px")
+        self.sp_font.setFixedWidth(104)
+
+        self.rb_sans = QRadioButton("无衬线")
+        self.rb_serif = QRadioButton("衬线")
+        font_choices = QHBoxLayout()
+        for choice in (self.rb_sans, self.rb_serif):
+            choice.setObjectName("fontChoice")
+            font_choices.addWidget(choice)
+        font_choices.addStretch()
+        font_row = _wrap_h(font_choices)
+        (self.rb_serif if po.get("font_style") == "serif" else self.rb_sans).setChecked(True)
+
+        self.reading_preview = QLabel("视觉提示能减轻阅读时的认知负担。\nVisual cues make dense text easier to read.")
+        self.reading_preview.setObjectName("readingPreview")
+        self.reading_preview.setAccessibleName("中英混排字体预览")
+        self.reading_preview.setWordWrap(True)
+
+        def update_preview() -> None:
+            colors = palette(self.cb_theme.currentData())
+            family = READING_FONTS["serif" if self.rb_serif.isChecked() else "sans"]
+            self.reading_preview.setStyleSheet(
+                f"QLabel#readingPreview {{ font-family: {family}; font-size: {self.sp_font.value()}px;"
+                f" color: {colors['text']}; background: {colors['source_bg']};"
+                f" border-radius: {RADIUS['sm']}px; padding: 9px 12px; }}")
+
+        self.rb_serif.toggled.connect(update_preview)
+        self.sp_font.valueChanged.connect(update_preview)
+        self.cb_theme.currentIndexChanged.connect(update_preview)
+        update_preview()
 
         self.sl_opacity = QSlider(Qt.Horizontal)
         self.sl_opacity.setRange(50, 100)
@@ -616,23 +655,26 @@ class SettingsDialog(QDialog):
         self.lbl_opacity = QLabel(f"{self.sl_opacity.value()}%")
         self.sl_opacity.valueChanged.connect(lambda v: self.lbl_opacity.setText(f"{v}%"))
 
-        self.sp_width = QSpinBox()
+        self.sp_width = ChevronSpinBox()
         self.sp_width.setRange(320, 900)
         self.sp_width.setSingleStep(20)
         self.sp_width.setValue(po.get("width", 480))
 
-        self.sp_autoclose = QSpinBox()
+        self.sp_autoclose = ChevronSpinBox()
         self.sp_autoclose.setRange(0, 120)
         self.sp_autoclose.setSpecialValueText("不自动关闭")
         self.sp_autoclose.setSuffix(" 秒")
         self.sp_autoclose.setValue(po.get("auto_close_s", 0))
 
-        card = self._card(vbox)
-        card.addRow("主题", self.cb_theme)
-        card.addRow("正文字号", self.sp_font)
-        card.addRow("不透明度", _hbox(self.sl_opacity, self.lbl_opacity))
-        card.addRow("弹窗宽度", self.sp_width)
-        card.addRow("自动关闭", self.sp_autoclose)
+        reading = self._card(vbox, "阅读")
+        reading.addRow("正文字形", font_row)
+        reading.addRow("正文字号", self.sp_font)
+        reading.addRow(self.reading_preview)
+        window = self._card(vbox, "窗口")
+        window.addRow("主题", self.cb_theme)
+        window.addRow("不透明度", _hbox(self.sl_opacity, self.lbl_opacity))
+        window.addRow("弹窗宽度", self.sp_width)
+        window.addRow("自动关闭", self.sp_autoclose)
         vbox.addStretch(1)
         return _scroll(page)
 
@@ -946,6 +988,7 @@ class SettingsDialog(QDialog):
         po = cfg["popup"]
         po["theme"] = self.cb_theme.currentData()
         po["font_size"] = self.sp_font.value()
+        po["font_style"] = "serif" if self.rb_serif.isChecked() else "sans"
         po["opacity"] = self.sl_opacity.value() / 100.0
         po["width"] = self.sp_width.value()
         po["auto_close_s"] = self.sp_autoclose.value()
@@ -992,6 +1035,18 @@ def _wrap_h(layout: QHBoxLayout) -> QWidget:
     layout.setContentsMargins(0, 0, 0, 0)
     w.setLayout(layout)
     return w
+
+
+def _shortcut_hint(editor: QLineEdit, toggle: ToggleSwitch) -> ShortcutHint:
+    hint = ShortcutHint(editor)
+
+    def update() -> None:
+        hint.set_shortcut(format_hotkey(editor.text()) if toggle.isChecked() else "")
+
+    editor.textChanged.connect(update)
+    toggle.toggled.connect(update)
+    update()
+    return hint
 
 
 def _hbox(*widgets) -> QWidget:

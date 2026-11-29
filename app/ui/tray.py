@@ -8,6 +8,9 @@ from PySide6.QtCore import QObject, QSignalBlocker, Signal
 from PySide6.QtGui import QAction, QIcon
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
+from app.ui.icons import get_icon
+from app.ui.theme import palette
+
 logger = logging.getLogger("ctrltrans.tray")
 
 KEY_LABELS = {"ctrl": "Ctrl", "alt": "Alt", "shift": "Shift"}
@@ -26,7 +29,7 @@ class TrayController(QObject):
     term_ocr_requested = Signal()       # 术语截图解释：框选屏幕区域 → 识别 → 解释
 
     def __init__(self, icon: QIcon, enabled: bool = True, key: str = "ctrl",
-                 parent: QObject | None = None):
+                 parent: QObject | None = None, *, theme: str = "dark"):
         super().__init__(parent)
         self._key_label = KEY_LABELS.get(key, KEY_LABELS["ctrl"])
         self.tray = QSystemTrayIcon(icon, self)
@@ -58,6 +61,13 @@ class TrayController(QObject):
         act_about.triggered.connect(self.about_requested.emit)
         act_quit = QAction("退出", menu)
         act_quit.triggered.connect(self.quit_requested.emit)
+        self._menu_icons = {
+            act_settings: "settings-2",
+            act_library: "book-open",
+            self.act_ocr: "selection-translate",
+            self.act_term_ocr: "book-open-text",
+        }
+        self.set_theme(theme)
 
         menu.addAction(self.act_enable)
         menu.addAction(self.act_autostart)
@@ -86,6 +96,11 @@ class TrayController(QObject):
 
     def show(self) -> None:
         self.tray.show()
+
+    def set_theme(self, theme: str) -> None:
+        color = palette(theme)["text_dim"]
+        for action, name in self._menu_icons.items():
+            action.setIcon(get_icon(name, color))
 
     def notify(self, title: str, message: str, seconds: int = 4) -> None:
         self.tray.showMessage(title, message, QSystemTrayIcon.MessageIcon.Information, seconds * 1000)

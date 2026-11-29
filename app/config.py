@@ -130,6 +130,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "popup": {
         "theme": "dark",            # dark / light
         "font_size": 14,
+        "font_style": "sans",       # sans / serif
         "opacity": 0.96,
         "auto_close_s": 0,          # 0 = 不自动关闭
         "width": 480,
@@ -178,7 +179,10 @@ def _normalize_config(cfg: dict) -> dict:
     if isinstance(prompts, dict):
         for key in ("translate_study", "translate_concise", "ocr_study", "ocr_concise", "ocr_term"):
             prompts.pop(key, None)
-    return deep_merge(DEFAULT_CONFIG, cfg)
+    merged = deep_merge(DEFAULT_CONFIG, cfg)
+    if merged["popup"]["font_style"] not in ("sans", "serif"):
+        merged["popup"]["font_style"] = DEFAULT_CONFIG["popup"]["font_style"]
+    return merged
 
 
 def load_config(path: Path = CONFIG_PATH) -> dict:

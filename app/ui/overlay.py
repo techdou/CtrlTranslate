@@ -17,6 +17,7 @@ from PySide6.QtWidgets import QApplication, QWidget
 
 from app.core.hotkey import keyboard_event
 from app.core.windows_hook import WH_KEYBOARD_LL, WindowsHook
+from app.ui.icons import get_icon
 from app.ui.motion import animate
 from app.ui.theme import MOTION, palette
 
@@ -193,17 +194,31 @@ class _ScreenMask(QWidget):
         font.setPixelSize(13)
         p.setFont(font)
         fm = p.fontMetrics()
-        bw = fm.horizontalAdvance(text) + 28
-        bh = fm.height() + 12
+        text_w = fm.horizontalAdvance(text)
+        exit_text = "或右键取消"
+        exit_w = fm.horizontalAdvance(exit_text)
+        key_w = fm.horizontalAdvance("Esc") + 12
+        bw = text_w + exit_w + key_w + 68
+        bh = fm.height() + 16
         bx = (self.width() - bw) // 2
         by = 28
         p.save()
         p.setOpacity(self._hint_opacity)
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(0, 0, 0, 170))
-        p.drawRoundedRect(bx, by, bw, bh, bh / 2, bh / 2)
+        p.setBrush(QColor("#191D22"))
+        p.drawRoundedRect(bx, by, bw, bh, 10, 10)
+        get_icon(self._overlay.hint_icon, ACCENT_COLOR, 16).paint(
+            p, QRect(bx + 12, by, 16, bh))
         p.setPen(QColor(255, 255, 255, 235))
-        p.drawText(QRect(bx, by, bw, bh), Qt.AlignmentFlag.AlignCenter, text)
+        p.drawText(QRect(bx + 35, by, text_w, bh), Qt.AlignmentFlag.AlignVCenter, text)
+        key = QRect(bx + 47 + text_w, by + 6, key_w, bh - 12)
+        p.setPen(QPen(QColor("#555D68")))
+        p.setBrush(QColor("#2C3239"))
+        p.drawRoundedRect(key, 4, 4)
+        p.setPen(QColor("#FFFFFF"))
+        p.drawText(key, Qt.AlignmentFlag.AlignCenter, "Esc")
+        p.setPen(QColor("#C6CCD2"))
+        p.drawText(QRect(key.right() + 7, by, exit_w, bh), Qt.AlignmentFlag.AlignVCenter, exit_text)
         p.restore()
 
     def _draw_corner_arms(self, p: QPainter, s: QRect) -> None:
@@ -248,7 +263,8 @@ class ScreenshotOverlay(QObject):
     def __init__(self, kind: str = "translate", parent: QObject | None = None):
         super().__init__(parent)
         action = "解释" if kind == "term" else "翻译"
-        self.hint = f"拖动框选 · 松手{action} · Esc / 右键取消"
+        self.hint = f"拖动框选，松手{action}"
+        self.hint_icon = "book-open-text" if kind == "term" else "selection-translate"
         self.selection_area: QRect | None = None
         self._masks: list[_ScreenMask] = []
         self._done = False

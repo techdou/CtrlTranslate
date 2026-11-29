@@ -116,6 +116,7 @@ class CtrlApp(QObject):
             load_icon(),
             enabled=self.cfg["trigger"]["enabled"],
             key=self.cfg["trigger"].get("key", "ctrl"),
+            theme=self.cfg["popup"]["theme"],
         )
         # 先按持久化的意图修复注册表漂移（勾选后被测试/清理工具删键 → 补写），
         # 再以注册表实际状态初始化勾选框
@@ -460,6 +461,7 @@ class CtrlApp(QObject):
         self.tray.act_term_ocr.setEnabled(new_cfg.get("term", {}).get("enabled", True))
         self.popup._apply_style()
         self.qapp.setStyleSheet(build_qss(palette(new_cfg["popup"]["theme"])))
+        self.tray.set_theme(new_cfg["popup"]["theme"])
         if self._library is not None:
             self._library.set_theme(new_cfg["popup"]["theme"])
         if self._settings is not None:

@@ -56,6 +56,10 @@ LIGHT = {
 }
 
 THEMES = {"dark": DARK, "light": LIGHT}
+READING_FONTS = {
+    "sans": '"Segoe UI", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif',
+    "serif": '"Georgia", "SimSun", "Noto Serif CJK SC", serif',
+}
 
 
 def palette(name: str) -> dict:
@@ -79,9 +83,19 @@ def build_qss(p: dict) -> str:
         padding: 5px 8px;
         selection-background-color: {p['accent']};
     }}
-    QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QComboBox:focus {{
+    QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QComboBox:focus, QSpinBox:focus {{
         border-color: {p['accent']};
     }}
+    ChevronComboBox::drop-down {{ border: none; width: 24px; }}
+    ChevronComboBox QLineEdit {{ border: none; padding: 0; background: transparent; }}
+    ChevronSpinBox {{ padding-right: 24px; }}
+    ChevronSpinBox::up-button, ChevronSpinBox::down-button {{
+        subcontrol-origin: padding;
+        border: none;
+        width: 22px;
+    }}
+    ChevronSpinBox::up-button {{ subcontrol-position: top right; }}
+    ChevronSpinBox::down-button {{ subcontrol-position: bottom right; }}
     QComboBox QAbstractItemView {{
         background: {p['panel']};
         border: 1px solid {p['border']};
@@ -213,7 +227,34 @@ def build_qss(p: dict) -> str:
         border-radius: {RADIUS['md']}px;
     }}
     QFrame#card QLabel, QFrame#card QRadioButton {{ background: transparent; border: none; }}
+    QFrame#card QRadioButton#fontChoice {{
+        padding: 5px 10px;
+        background: {p['panel']};
+        border: 1px solid {p['border']};
+        border-radius: {RADIUS['sm']}px;
+    }}
+    QFrame#card QRadioButton#fontChoice:checked {{
+        color: {p['accent']};
+        background: {p['panel2']};
+        font-weight: 600;
+    }}
+    QFrame#card QRadioButton#fontChoice:hover, QFrame#card QRadioButton#fontChoice:focus {{
+        border-color: {p['accent']};
+    }}
+    QRadioButton#fontChoice::indicator {{ width: 0; height: 0; border: none; }}
     QWidget#rowWrap {{ background: transparent; }}
+    QWidget#shortcutHint {{ background: transparent; }}
+    QLabel#shortcutKey, QFrame#card QLabel#shortcutKey {{
+        background: {p['panel2']};
+        color: {p['text']};
+        border: 1px solid {p['border']};
+        border-bottom-width: 2px;
+        border-radius: {RADIUS['xs']}px;
+        padding: 1px 5px;
+        min-width: 13px;
+        font-family: "Cascadia Mono", "Consolas", monospace;
+        font-size: 12px;
+    }}
     QLabel#cardTitle {{
         font-weight: 600; font-size: 14px;
         padding-bottom: 2px;

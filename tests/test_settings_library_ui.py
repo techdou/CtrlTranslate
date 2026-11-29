@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QApplication, QToolButton
 from app.config import DEFAULT_CONFIG, load_config, save_config
 from app.db import database
 from app.ui.library import LibraryWindow
+from app.ui.popup import TranslatePopup
 from app.ui.settings import SettingsDialog
 
 
@@ -77,6 +78,35 @@ def test_configuration_shortcut_switches_existing_dialog_to_target_field(qapp):
     dialog.focus_configuration("provider")
     assert dialog.ed_api_key.isVisible()
     assert dialog.focusWidget() is dialog.ed_api_key
+    dialog.close()
+
+
+def test_popup_font_choice_previews_persists_and_applies_to_result(qapp, tmp_path):
+    path = tmp_path / "config.json"
+    path.write_text('{"popup": {"font_size": 16}}', encoding="utf-8")
+    dialog = SettingsDialog(load_config(path), Mock())
+    dialog.show()
+    dialog.nav.setCurrentRow(3)
+    assert dialog.rb_sans.isChecked()
+    assert dialog.reading_preview.font().pixelSize() == 16
+
+    dialog.rb_serif.click()
+    dialog.sp_font.setValue(18)
+    assert dialog.reading_preview.font().families()[:2] == ["Georgia", "SimSun"]
+    assert dialog.reading_preview.font().pixelSize() == 18
+    dialog.config_saved.connect(lambda config: save_config(config, path))
+    dialog.btn_save.click()
+
+    cfg = load_config(path)
+    assert cfg["popup"]["font_style"] == "serif"
+    reopened = SettingsDialog(cfg, Mock())
+    assert reopened.rb_serif.isChecked()
+    popup = TranslatePopup(lambda: cfg, None)
+    popup.show_result("Visual cues", "视觉提示")
+    assert popup.result_view.document().defaultFont().families()[:2] == ["Georgia", "SimSun"]
+    assert popup.result_view.document().defaultFont().pixelSize() == 18
+    popup.hide()
+    reopened.close()
     dialog.close()
 
 

@@ -1,4 +1,4 @@
-"""自定义控件：ToggleSwitch 滑动开关、IconButton 纯图标按钮。
+"""桌面界面复用的控件：下拉框、快捷键提示、滑动开关和图标按钮。
 
 动效统一走 motion.animate()，时长/曲线取 theme.MOTION 令牌（禁写裸数字）。
 """
@@ -6,12 +6,85 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Property, QSize, Qt
-from PySide6.QtGui import QColor, QPainter
-from PySide6.QtWidgets import QAbstractButton, QPushButton, QSizePolicy
+from PySide6.QtGui import QColor, QPainter, QPalette, QPen
+from PySide6.QtWidgets import (
+    QAbstractButton, QAbstractSpinBox, QComboBox, QHBoxLayout, QLabel, QPushButton, QSizePolicy,
+    QSpinBox, QStyle, QStyleOptionComboBox, QStyleOptionSpinBox, QStylePainter, QWidget,
+)
 
 from app.ui.icons import get_icon
 from app.ui.motion import animate
 from app.ui.theme import MOTION
+
+
+class ChevronComboBox(QComboBox):
+    """保留 Qt 下拉框的键盘和编辑行为，使用同一套 14px 箭头。"""
+
+    def paintEvent(self, event) -> None:
+        option = QStyleOptionComboBox()
+        self.initStyleOption(option)
+        control = QStyle.ComplexControl.CC_ComboBox
+        subcontrol = QStyle.SubControl.SC_ComboBoxArrow
+        arrow = self.style().subControlRect(control, option, subcontrol, self)
+        option.subControls &= ~subcontrol
+        color = option.palette.color(QPalette.ColorRole.Text)
+        painter = QStylePainter(self)
+        painter.drawComplexControl(control, option)
+        painter.drawControl(QStyle.ControlElement.CE_ComboBoxLabel, option)
+        get_icon("chevron-down", color, 14).paint(painter, arrow)
+        painter.end()
+
+
+class ChevronSpinBox(QSpinBox):
+    """和下拉框使用相同箭头，保留原生增减、编辑和键盘事件。"""
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        option = QStyleOptionSpinBox()
+        self.initStyleOption(option)
+        controls = (
+            (QStyle.SubControl.SC_SpinBoxUp, QAbstractSpinBox.StepEnabledFlag.StepUpEnabled, "chevron-up"),
+            (QStyle.SubControl.SC_SpinBoxDown, QAbstractSpinBox.StepEnabledFlag.StepDownEnabled, "chevron-down"),
+        )
+        painter = QPainter(self)
+        for control, step, icon in controls:
+            area = self.style().subControlRect(QStyle.ComplexControl.CC_SpinBox, option, control, self)
+            group = QPalette.ColorGroup.Active if option.stepEnabled & step else QPalette.ColorGroup.Disabled
+            get_icon(icon, option.palette.color(group, QPalette.ColorRole.Text), 12).paint(painter, area)
+        painter.end()
+
+
+class ShortcutHint(QWidget):
+    """只读键帽，显示同一表单中实际填写的组合键。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("shortcutHint")
+        self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+        self._keys = QHBoxLayout(self)
+        self._keys.setContentsMargins(0, 0, 0, 0)
+        self._keys.setSpacing(3)
+
+    def set_shortcut(self, text: str, *, doubled: bool = False) -> None:
+        while self._keys.count():
+            widget = self._keys.takeAt(0).widget()
+            widget.hide()
+            widget.deleteLater()
+        keys = text.split("+") if text else []
+        self.setVisible(bool(keys) and len(text) <= 24 and len(keys) <= 4)
+        if self.isHidden():
+            return
+        for index, key in enumerate(keys):
+            if index:
+                self._keys.addWidget(QLabel("+"))
+            cap = QLabel(key)
+            cap.setTextFormat(Qt.TextFormat.PlainText)
+            cap.setObjectName("shortcutKey")
+            cap.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self._keys.addWidget(cap)
+        if doubled:
+            self._keys.addWidget(QLabel("×2"))
+        self.setAccessibleName(f"{'双击 ' if doubled else ''}{text}")
 
 
 class ToggleSwitch(QAbstractButton):
@@ -72,6 +145,10 @@ class ToggleSwitch(QAbstractButton):
         x = 4 + self._pos * (w - 8 - d)
         p.setBrush(QColor("#FFFFFF"))
         p.drawEllipse(int(x), 5, d, d)
+        if self.hasFocus():
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(self._accent, 1.5))
+            p.drawRoundedRect(1, 1, w - 2, h - 2, h / 2, h / 2)
         p.end()
 
     def hitButton(self, pos) -> bool:  # 整个矩形都可点（默认实现按形状，自绘必须覆写）

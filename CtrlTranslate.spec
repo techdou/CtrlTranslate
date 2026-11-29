@@ -46,7 +46,7 @@ a = Analysis(
     ['main.py'],
     pathex=[],
     binaries=[],
-    datas=[('assets/icon.png', 'assets')],
+    datas=[('assets/icon.png', 'assets'), ('assets/lucide-LICENSE.txt', 'assets')],
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},

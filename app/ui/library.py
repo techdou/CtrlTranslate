@@ -8,7 +8,6 @@ from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
-    QComboBox,
     QFileDialog,
     QHBoxLayout,
     QHeaderView,
@@ -28,6 +27,7 @@ from app.core import vocabulary
 from app.db import database
 from app.ui.icons import get_icon
 from app.ui.theme import build_qss, palette
+from app.ui.widgets import ChevronComboBox
 
 logger = logging.getLogger("ctrltrans.library")
 
@@ -64,7 +64,7 @@ class LibraryWindow(QMainWindow):
             QLineEdit.ActionPosition.LeadingPosition)
         self.ed_search.returnPressed.connect(self.refresh)
         self.ed_search.textChanged.connect(lambda text: self.refresh() if not text.strip() else None)
-        self.cb_source = QComboBox()
+        self.cb_source = ChevronComboBox()
         self.cb_source.addItem("全部来源", "")
         self.cb_source.currentIndexChanged.connect(lambda _i: self.refresh())
         self.btn_refresh = QPushButton("刷新")
@@ -191,7 +191,7 @@ class LibraryWindow(QMainWindow):
         lay = QVBoxLayout(box)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(10)
-        icon_name = "history" if table is self.tab_history else "book-open"
+        icon_name = "rotate-ccw-clock" if table is self.tab_history else "book-open"
         ic = QLabel()
         ic.setPixmap(get_icon(icon_name, p["text_dim"], 36).pixmap(36, 36))
         ic.setAlignment(Qt.AlignmentFlag.AlignCenter)

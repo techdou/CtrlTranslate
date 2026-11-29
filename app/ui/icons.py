@@ -1,4 +1,4 @@
-"""内嵌 SVG 图标系统：Lucide 风格线框图标，按主题色着色渲染。
+"""内嵌 SVG 图标系统：Lucide 线框图标与产品专用符号，按主题色着色渲染。
 
 图标以 SVG 源码内嵌为字符串——不引外部资源文件，避开 PyInstaller 打包
 后的资源路径坑。QSvgRenderer 不支持 currentColor 关键字，body 里的
@@ -14,92 +14,109 @@ from PySide6.QtCore import QByteArray, QRectF, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 
-# 24x24 viewBox 线框图标（Lucide，ISC 许可）。默认 fill=none stroke=currentColor；
-# 实心变体在 body 内自行覆盖 fill/stroke。
+# Lucide 1.83.0 (https://github.com/lucide-icons/lucide/tree/1.83.0/icons).
+# Shared SVG attributes are set in get_icon(). See assets/lucide-LICENSE.txt.
 _ICONS: dict[str, str] = {
-    # ---- 弹窗操作 ----
-    "volume-2": (
-        '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>'
-        '<path d="M15.54 8.46a5 5 0 0 1 0 7.07"/>'
-        '<path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>'
+    'volume-2': (
+        '<path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1'
+        'v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/>'
+        '<path d="M16 9a5 5 0 0 1 0 6"/>'
+        '<path d="M19.364 18.364a9 9 0 0 0 0-12.728"/>'
     ),
-    "stop": '<rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor" stroke="none"/>',
-    "star": (
-        '<polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 '
-        '5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>'
+    'star': (
+        '<path d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.5'
+        '3.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-'
+        '4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 '
+        '0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z"/>'
     ),
-    "star-filled": (
-        '<polygon fill="currentColor" stroke="none" points="12 2 15.09 8.26 22 9.27 17 14.14 '
-        '18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>'
+    'copy': (
+        '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/>'
+        '<path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>'
     ),
-    "copy": (
-        '<rect x="9" y="9" width="13" height="13" rx="2"/>'
-        '<path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>'
+    'rotate-cw': (
+        '<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/>'
+        '<path d="M21 3v5h-5"/>'
     ),
-    "rotate-cw": (
-        '<polyline points="23 4 23 10 17 10"/>'
-        '<path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>'
+    'pin': (
+        '<path d="M12 17v5"/>'
+        '<path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 '
+        '1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0'
+        ' 0 0 0 4 1 1 0 0 1 1 1z"/>'
     ),
-    "pin": (
-        '<line x1="12" y1="17" x2="12" y2="22"/>'
-        '<path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1'
-        'a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9'
-        'A2 2 0 0 0 5 15.24V17z"/>'
+    'chevron-down': '<path d="m6 9 6 6 6-6"/>',
+    'chevron-up': '<path d="m18 15-6-6-6 6"/>',
+    'languages': (
+        '<path d="m5 8 6 6"/>'
+        '<path d="m4 14 6-6 2-3"/>'
+        '<path d="M2 5h12"/>'
+        '<path d="M7 2h1"/>'
+        '<path d="m22 22-5-10-5 10"/>'
+        '<path d="M14 18h6"/>'
     ),
-    "pin-filled": (
-        '<line x1="12" y1="17" x2="12" y2="22"/>'
-        '<path fill="currentColor" stroke="none" d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79'
-        'l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76'
-        'a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V17z"/>'
+    'mouse-pointer-click': (
+        '<path d="M14 4.1 12 6"/>'
+        '<path d="m5.1 8-2.9-.8"/>'
+        '<path d="m6 12-1.9 2"/>'
+        '<path d="M7.2 2.2 8 5.1"/>'
+        '<path d="M9.037 9.69a.498.498 0 0 1 .653-.653l11 4.5a.5.5 0 0 1-.074.949l-4.349 1.041a1 1 0 0 '
+        '0-.74.739l-1.04 4.35a.5.5 0 0 1-.95.074z"/>'
     ),
-    "chevron-down": '<polyline points="6 9 12 15 18 9"/>',
-    "chevron-up": '<polyline points="18 15 12 9 6 15"/>',
-    # ---- 设置页侧栏 ----
-    "languages": (
-        '<path d="m5 8 6 6"/><path d="m4 14 6-6 2-3"/><path d="M2 5h12"/>'
-        '<path d="M7 2h1"/><path d="m22 22-5-10-5 10"/><path d="M14 18h6"/>'
-    ),
-    "mouse-pointer-click": (
-        '<path d="m9 9 5 12 1.8-5.2L21 14Z"/><path d="M7.2 2.2 8 5.1"/>'
-        '<path d="m5.1 8-2.9-.8"/><path d="M14 4.1 12 6"/><path d="m6 12-1.9 2"/>'
-    ),
-    "file-text": (
-        '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>'
-        '<polyline points="14 2 14 8 20 8"/>'
-        '<line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/>'
-    ),
-    "palette": (
+    'palette': (
+        '<path d="M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.'
+        '4a1.75 1.75 0 0 1-1.4 2.8z"/>'
         '<circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/>'
         '<circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/>'
-        '<circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/>'
         '<circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/>'
-        '<path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688'
-        "0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125"
-        "a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554"
-        'C21.965 6.012 17.461 2 12 2z"/>'
+        '<circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/>'
     ),
-    "database": (
+    'database': (
         '<ellipse cx="12" cy="5" rx="9" ry="3"/>'
-        '<path d="M3 5V19A9 3 0 0 0 21 19V5"/><path d="M3 12A9 3 0 0 0 21 12"/>'
+        '<path d="M3 5V19A9 3 0 0 0 21 19V5"/>'
+        '<path d="M3 12A9 3 0 0 0 21 12"/>'
     ),
-    "cloud-upload": (
-        '<path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242"/>'
-        '<path d="M12 12v9"/><path d="m16 16-4-4-4 4"/>'
+    'cloud-upload': (
+        '<path d="M12 13v8"/>'
+        '<path d="M5 16.75A7 7 0 1115.71 9h1.79a4.5 4.5 0 011.5 8.742"/>'
+        '<path d="m9 16 3-3 3 3"/>'
     ),
-    # ---- 历史/生词本 ----
-    "search": '<circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>',
-    "book-open": (
-        '<path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/>'
-        '<path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>'
+    'search': '<path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/>',
+    'book-open': (
+        '<path d="M12 5v16"/>'
+        '<path d="M20.001 19A2 2 0 0022 17V5a2 2 0 00-1.999-2L16 3.002A5 5 0 0012 5a5 5 0 00-4-2H4a2 2 '
+        '0 00-2 2v12a2 2 0 001.999 2H8a5 5 0 014 2 5 5 0 014-2z"/>'
     ),
-    "history": (
+    'rotate-ccw-clock': (
         '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>'
-        '<path d="M3 3v5h5"/><path d="M12 7v5l4 2"/>'
+        '<path d="M3 3v5h5"/>'
+        '<path d="M12 7v5l4 2"/>'
     ),
-    "check": '<polyline points="20 6 9 17 4 12"/>',
-    "x": '<path d="m6 6 12 12M18 6 6 18"/>',
+    'x': '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+    'settings-2': (
+        '<path d="M14 17H5"/>'
+        '<path d="M19 7h-9"/>'
+        '<circle cx="17" cy="17" r="3"/>'
+        '<circle cx="7" cy="7" r="3"/>'
+    ),
+    'book-open-text': (
+        '<path d="M12 5v16"/>'
+        '<path d="M16 13h2"/>'
+        '<path d="M16 9h2"/>'
+        '<path d="M20.001 19A2 2 0 0022 17V5a2 2 0 00-1.999-2L16 3.002A5 5 0 0012 5a5 5 0 00-4-2H4a2 2 '
+        '0 00-2 2v12a2 2 0 001.999 2H8a5 5 0 014 2 5 5 0 014-2z"/>'
+        '<path d="M6 13h2"/>'
+        '<path d="M6 9h2"/>'
+    ),
 
+    # CtrlTranslate symbols and selected states.
+    "selection-translate": (
+        '<path d="M4 8V5a1 1 0 0 1 1-1h3m8 0h3a1 1 0 0 1 1 1v3m0 8v3a1 1 0 0 1-1 1h-3'
+        ' M8 20H5a1 1 0 0 1-1-1v-3"/><path d="M8 10h8m-8 4h5"/>'
+    ),
+    "stop": '<rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor" stroke="none"/>',
 }
+for _name in ("pin", "star"):
+    _ICONS[f"{_name}-filled"] = f'<g fill="currentColor">{_ICONS[_name]}</g>'
+
 
 _cache: dict[tuple[str, str, int], QIcon] = {}
 
@@ -120,6 +137,7 @@ def get_icon(name: str, color: str | QColor, size: int = 16) -> QIcon:
     pm = QPixmap(size * dpr, size * dpr)
     pm.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pm)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     QSvgRenderer(QByteArray(svg.encode("utf-8"))).render(painter, QRectF(0, 0, size * dpr, size * dpr))
     painter.end()
     pm.setDevicePixelRatio(dpr)

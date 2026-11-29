@@ -39,7 +39,7 @@ from PySide6.QtWidgets import (
 from app.core.vocabulary import TERM_SECTION_RE, parse_terms
 from app.db import database
 from app.ui.motion import animate, breathe
-from app.ui.theme import MOTION, RADIUS, SHADOW, palette
+from app.ui.theme import MOTION, RADIUS, READING_FONTS, SHADOW, palette
 from app.ui.widgets import IconButton
 
 logger = logging.getLogger("ctrltrans.popup")
@@ -299,6 +299,7 @@ class TranslatePopup(QWidget):
         self._target_opacity = float(cfg.get("opacity", 0.96))
         p, fs = self._p, self._fs
         fs_small, _ = _derived_fs(fs)
+        family = READING_FONTS.get(cfg.get("font_style"), READING_FONTS["sans"])
         self.setWindowOpacity(self._target_opacity)
         self.setMinimumWidth(int(cfg.get("width", 480)))
         self.setMaximumWidth(int(cfg.get("width", 480)) + 160)
@@ -323,12 +324,14 @@ class TranslatePopup(QWidget):
                 border-radius: {RADIUS['sm']}px;
                 padding: 6px {SOURCE_PADDING_X}px;
                 font-size: {fs_small}px;
+                font-family: {family};
                 color: {p['text_dim']};
             }}
             QTextBrowser {{
                 background: transparent; border: none;
                 padding: {RESULT_PADDING_Y}px {RESULT_PADDING_X}px;
                 font-size: {fs}px; color: {p['text']};
+                font-family: {family};
                 selection-background-color: {p['accent']};
             }}
             IconButton {{
@@ -350,6 +353,8 @@ class TranslatePopup(QWidget):
                   self.btn_retry, self.btn_pin, self.btn_expand, self.btn_close):
             b.set_colors(p["text_dim"], p["accent"])
         self.btn_copy.set_colors(p["accent_text"], p["accent_text"])
+        if self._source and not self._source_expanded and not self.source_label.isHidden():
+            self._set_source_preview(self._source, self._source_prefix)
         # 主题/字号变化后按当前内容重排高度；空窗口回到基线（各展示路径会自行重设）
         if self._message_active:
             self._fit_message()
@@ -1060,7 +1065,7 @@ def _format_result(text: str, p: dict, terms: list[tuple[str, str]] | None = Non
             f"<div style='margin-top:10px;padding-top:8px;border-top:1px solid {border};'>"
             f"<span style='color:{accent};font-weight:600;font-size:{fs_small}px;'>术语</span>"
             f"<span style='color:{accent};font-size:{fs_small}px;'> · 点 ☆ 收藏</span>"
-            f"<div style='white-space:pre-wrap;font-family:inherit;margin:4px 0 0;"
+            f"<div style='white-space:pre-wrap;margin:4px 0 0;"
             f"color:{body_color};font-size:{fs_term}px;line-height:1.7;'>{terms_html}</div></div>"
         )
     return f"<div style='line-height:1.55;'>{body}</div>"

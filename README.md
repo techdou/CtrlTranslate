@@ -14,7 +14,7 @@ CtrlTranslate 是 Windows 桌面翻译工具。选中网页或文献中的文字
 
 1. 从 [GitHub Releases](https://github.com/techdou/CtrlTranslate/releases/latest) 获取 `CtrlTranslate-Setup-*.exe` 安装包，或下载 `CtrlTranslate-Portable-*.zip`，解压整个目录后运行 `CtrlTranslate.exe`。
 2. 在 Windows 系统托盘找到 CtrlTranslate，右键打开「设置 → 翻译服务」。
-3. 选择 OpenAI 兼容服务，填写 API Key、模型和地址，再点「测试连接」。截图识别还需要在「触发与取词」配置该服务支持图片输入的模型。
+3. 选择 OpenAI 兼容服务，填写 API Key 后点「测试连接」。模型、地址和备用服务在「进阶设置」中。截图识别需要在「触发与取词」选择支持图片输入的模型。
 
 ![CtrlTranslate 浅色翻译弹窗，显示译文和术语](assets/screenshots/popup_light_done.png)
 
@@ -28,7 +28,7 @@ CtrlTranslate 是 Windows 桌面翻译工具。选中网页或文献中的文字
 | 收起弹窗 | 点击弹窗外或右上角 **×**。点图钉可以保留弹窗 |
 | 收藏与回看 | 在术语旁点星号。托盘的「历史与生词本」可搜索、回看、导出 CSV |
 
-快捷键、模型、文本模式和外观都能在设置中修改。学习模式会在译文之后附上术语，简洁模式只显示译文。弹窗也支持复制、重试和朗读。截图识别完成后，重试只发送识别出的文字。
+快捷键、模型、文本模式和外观都能在设置中修改。「弹窗外观」支持衬线体、无衬线体和字号的中英实时预览。学习模式会在译文之后附上术语，简洁模式只显示译文。弹窗也支持复制、重试和朗读。截图识别完成后，重试只发送识别出的文字。
 
 ## 数据与网络
 
@@ -75,10 +75,10 @@ $env:QT_QPA_PLATFORM = 'offscreen'
 
 GitHub Actions 在 main 更新和拉取请求上运行 Windows 测试，并验证打包程序可以启动。推送与 `app/__init__.py` 版本相符的标签后，发版流程会再跑一轮测试，将安装包和便携版发布到该标签的 Release。修改 `site/` 会触发 GitHub Pages 部署。
 
-当前发布为 **v1.7.0**。本版简化了截图体验，修复首次点击同一个前台窗口时弹窗无法收起的问题，并移除了内置网页引擎。完整变化见 [发布记录](https://github.com/techdou/CtrlTranslate/releases)。
+当前发布为 **v1.7.1**。本版加入弹窗字形与字号实时预览，统一功能图标和快捷键提示，并改进首次配置、失败恢复和历史搜索。完整变化见 [发布记录](https://github.com/techdou/CtrlTranslate/releases)。
 
 如发行资产带签名，Windows 的「数字签名」属性可查看签发者。发版工作流支持启用 SignPath 签名。
 
 ## 许可证
 
-[MIT](LICENSE)
+[MIT](LICENSE) · [Lucide 与 Feather 图标许可](assets/lucide-LICENSE.txt)
