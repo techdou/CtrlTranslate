@@ -90,6 +90,26 @@ h2 { font-size: clamp(25px, 2.5vw, 38px); line-height: 1.22; letter-spacing: -.0
 .library-demo { max-width: 480px; margin: 5px auto 24px; padding-inline: 22px; }
 .library-demo img { width: 100%; border-radius: 9px; box-shadow: 0 12px 26px #11252080; }
 
+.interface-preview {
+  margin-top: clamp(48px, 7vw, 90px);
+  padding: clamp(20px, 4vw, 46px);
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: #edf2eb;
+  scroll-margin-top: 24px;
+}
+.preview-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px 22px; }
+.preview-status, .preview-intro { color: var(--muted); }
+.preview-status { font-size: 14px; }
+.preview-intro { margin-top: 12px; }
+.font-previews { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px; margin-top: 26px; }
+.font-previews figure { display: flex; flex-direction: column; }
+.font-previews img { width: 100%; height: auto; border-radius: 13px; }
+.font-previews figcaption { margin-top: auto; padding-top: 6px; color: var(--muted); font-size: 14px; }
+.shortcut-preview { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin-top: 23px; }
+.shortcut-preview img { width: min(324px, 100%); height: auto; border-radius: 8px; }
+.shortcut-preview figcaption { flex: 1 1 230px; color: var(--muted); font-size: 14px; }
+
 .start { display: grid; align-items: center; grid-template-columns: .85fr 1.15fr; gap: clamp(28px, 6vw, 85px); padding-block: 105px; scroll-margin-top: 24px; }
 .steps { margin: 22px 0 0; padding-left: 28px; }
 .steps li { color: var(--muted); padding-left: 7px; font-size: 15px; }
@@ -112,7 +132,7 @@ h2 { font-size: clamp(25px, 2.5vw, 38px); line-height: 1.22; letter-spacing: -.0
   .nav { min-height: 62px; }
   .nav-links, .footer-links { gap: 15px; }
   .source-link { display: none; }
-  .hero, .features, .start { grid-template-columns: 1fr; }
+  .hero, .features, .font-previews, .start { grid-template-columns: 1fr; }
   .hero { padding-block: 48px 40px; }
   h1 { font-size: clamp(38px, 9.4vw, 59px); }
   .intro { margin-top: 19px; }
@@ -130,4 +150,8 @@ h2 { font-size: clamp(25px, 2.5vw, 38px); line-height: 1.22; letter-spacing: -.0
   .reading-page { padding: 12px; font-size: 11px; }
   .shortcut { font-size: 11px; gap: 4px; }
   kbd { padding-inline: 5px; }
+}
+
+@media (max-width: 360px) {
+  .preview-link { display: none; }
 }
