@@ -197,7 +197,7 @@ class CtrlApp(QObject):
             self._capture_text("term")
 
     def _capture_text(self, kind: str) -> None:
-        if self._overlay is not None or not self._check_configuration():
+        if self._overlay is not None or (kind == "term" and not self._check_configuration()):
             return
         source_app = get_foreground_app()
         capture_id = self.capture.capture()
@@ -211,7 +211,7 @@ class CtrlApp(QObject):
         self._pending_capture = None
         if kind == "term":
             self.on_term_ocr()
-        else:
+        elif self._check_configuration():
             self.popup.show_message(message)
 
     def on_captured(self, capture_id: int, text: str, method: str) -> None:
@@ -221,17 +221,20 @@ class CtrlApp(QObject):
         self._pending_capture = None
         self._submit(TranslationRequest(text, method, source_app, kind))
 
-    def _check_configuration(self, *, image: bool = False, keep_context: bool = False) -> bool:
+    def _check_configuration(self, *, image: bool = False, keep_context: bool = False, source: str = "") -> bool:
         message = configuration_error(self.cfg, image=image)
         if message is None:
             return True
         page = "trigger" if image and configuration_error(self.cfg) is None else "provider"
-        self.popup.show_message(message, keep_context=keep_context, settings_page=page)
+        if source:
+            self.tts.stop()
+        self.popup.show_message(message, keep_context=keep_context, settings_page=page, source=source)
         return False
 
     def _submit(self, request: TranslationRequest, *, force: bool = False) -> None:
         recognizing = request.png is not None and not request.source
-        if not self._check_configuration(image=recognizing, keep_context=force):
+        source = request.source if request.method != "ocr" and request.kind == "translate" and not force else ""
+        if not self._check_configuration(image=recognizing, keep_context=force, source=source):
             return
         term_prompt = None
         if request.kind == "term":

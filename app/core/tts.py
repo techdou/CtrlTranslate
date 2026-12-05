@@ -4,9 +4,8 @@
 API 地址 + 模型 + 音色）、SAPI（Windows 系统语音）。auto = edge 失败转 SAPI；
 custom 失败同样转 SAPI。
 
-线程模型：合成在后台线程（asyncio.run 独立事件循环）；播放用 QMediaPlayer，
-必须主线程操作，经 play_file 信号投递。合成结果按内容哈希缓存 mp3，
-重复播报零等待零请求。
+线程模型：合成在后台线程（asyncio.run 独立事件循环）；首次需要播放
+音频文件时，在 Qt 主线程创建 QMediaPlayer，后续复用。合成结果按内容哈希缓存。
 """
 
 from __future__ import annotations
@@ -16,10 +15,8 @@ import hashlib
 import logging
 import threading
 import uuid
-import time
 
-from PySide6.QtCore import QObject, QUrl, Signal
-from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+from PySide6.QtCore import QObject, QUrl, Signal, Slot
 
 from app.config import DATA_DIR, get_proxy
 
@@ -27,6 +24,9 @@ logger = logging.getLogger("ctrltrans.tts")
 
 TTS_CACHE_DIR = DATA_DIR / "tts_cache"
 SAPI_TEXT_LIMIT = 800
+SAPI_ASYNC = 1
+SAPI_PURGE_BEFORE_SPEAK = 2
+SAPI_PLAIN_TEXT = 16
 TTS_CACHE_MAX_BYTES = 200 * 1024 * 1024  # 合成缓存目录上限，超限删最旧
 
 
@@ -72,10 +72,8 @@ class TTSService(QObject):
     def __init__(self, cfg_getter, parent: QObject | None = None):
         super().__init__(parent)
         self._cfg_getter = cfg_getter
-        self._player = QMediaPlayer(self)
-        self._audio_out = QAudioOutput(self)
-        self._player.setAudioOutput(self._audio_out)
-        self._player.playbackStateChanged.connect(self._on_playback_state)
+        self._player = None
+        self._file_job: threading.Event | None = None
         self.play_requested.connect(self._play_file)
         self.worker_state.connect(self._report_worker_state)
         self._job: threading.Event | None = None
@@ -99,12 +97,17 @@ class TTSService(QObject):
         return True
 
     def stop(self) -> None:
-        if self._job is not None:
-            self._job.set()
-            self._job = None
+        job, self._job = self._job, None
+        self._file_job = None
+        if job is not None:
+            job.set()
+        if self._player is not None:
+            self._player.stop()
+            self._player.setSource(QUrl())
+        if job is not None:
             self.state_changed.emit("idle")
-        self._player.stop()
 
+    @Slot(str, object)
     def _report_worker_state(self, state: str, job: threading.Event) -> None:
         if job is self._job and not job.is_set():
             self.state_changed.emit(state)
@@ -197,50 +200,81 @@ class TTSService(QObject):
             except OSError:
                 logger.debug("could not clean up temporary TTS file")
 
+    def _create_player(self):
+        from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+
+        player = QMediaPlayer()
+        player.setAudioOutput(QAudioOutput(player))
+        player.playbackStateChanged.connect(self._on_playback_state)
+        player.mediaStatusChanged.connect(self._on_media_status)
+        player.errorOccurred.connect(lambda _error, message: self._fail_file(message))
+        player.setParent(self)
+        return player
+
+    @Slot(str, float, object)
     def _play_file(self, path: str, volume: float, job: threading.Event) -> None:
         if job is not self._job or job.is_set():
             return
-        self._audio_out.setVolume(volume)
-        self._player.setSource(QUrl.fromLocalFile(path))
-        self._player.play()
-        self.state_changed.emit("playing")
+        self._file_job = job
+        try:
+            if self._player is None:
+                self._player = self._create_player()
+            self._player.audioOutput().setVolume(volume)
+            self._player.setSource(QUrl.fromLocalFile(path))
+            if self._file_job is job:
+                self._player.play()
+        except Exception as exc:
+            self._fail_file(str(exc))
 
     def _on_playback_state(self, state) -> None:
-        if state == QMediaPlayer.PlaybackState.StoppedState:
-            self.state_changed.emit("idle")
+        if self._file_job is not None and state == self._player.PlaybackState.PlayingState:
+            self._report_worker_state("playing", self._file_job)
+
+    def _on_media_status(self, status) -> None:
+        if self._file_job is not None and status == self._player.MediaStatus.EndOfMedia:
+            self._finish_file("idle")
+
+    def _fail_file(self, message: str) -> None:
+        if self._file_job is not None:
+            logger.warning("语音播放失败：%s", message)
+            self._finish_file("error:语音播放失败，请检查音频输出设备")
+
+    def _finish_file(self, state: str) -> None:
+        job, self._file_job = self._file_job, None
+        if job is not None:
+            self._report_worker_state(state, job)
 
     # ---------------------------------------------------------------- SAPI 兜底
 
     def _sapi_speak(self, text: str, lang: str, job: threading.Event) -> None:
-        """SAPI 离线兜底：worker 线程内初始化 COM、异步朗读 + 轮询中断旗标。
-
-        两个历史缺陷一并修掉：裸线程不 CoInitialize 时 Dispatch 必败（兜底
-        从未真正生效过）；stop() 曾从主线程跨套间调 voice.Skip——对方 STA
-        阻塞在朗读里时主线程会被连带冻结。
-        """
+        """在同一个工作线程中提交、等待和取消 Windows 离线朗读。"""
         try:
             import pythoncom
             import win32com.client
 
             pythoncom.CoInitialize()
+            voice = None
             try:
                 voice = win32com.client.Dispatch("SAPI.SpVoice")
                 _select_sapi_voice(voice, lang)
                 if job.is_set():
                     return
                 self.worker_state.emit("playing", job)
-                voice.Speak(text[:SAPI_TEXT_LIMIT], 1)  # SVSFlagsAsync：立即返回
-                while voice.Status.RunningState == 2:   # SRSEIsSpeaking
-                    if job.is_set():
-                        voice.Skip("Sentence", 10_000_000)  # 同套间调用，立即打断
-                        break
-                    time.sleep(0.05)
+                flags = SAPI_ASYNC | SAPI_PLAIN_TEXT
+                voice.Speak(text[:SAPI_TEXT_LIMIT], flags)
+                # Speak 返回时任务可能仍在排队，RunningState 此时还未进入朗读。
+                while not job.is_set() and not voice.WaitUntilDone(50):
+                    pass
+                if job.is_set():
+                    voice.Speak("", flags | SAPI_PURGE_BEFORE_SPEAK)
+                    return
                 self.worker_state.emit("idle", job)
             finally:
+                voice = None
                 pythoncom.CoUninitialize()
         except Exception as e:
             logger.warning("SAPI 播报失败：%s", e)
-            self.worker_state.emit(f"error:{e}", job)
+            self.worker_state.emit("error:系统语音朗读失败，请检查 Windows 语音和音频输出设置", job)
 
 
 def _parse_volume(spec: str) -> float:
@@ -290,14 +324,18 @@ def _custom_request(c: dict, rate: str, text: str):
 
 
 def _select_sapi_voice(voice, lang: str) -> None:
-    """按语言挑 SAPI 音色（中文系统通常自带 Huihui）。失败保持默认。"""
+    """按 Windows 语言 ID 选择音色。找不到时保留系统默认音色。"""
     try:
-        wanted = "zh" if lang == "zh" else "en"
+        wanted = 0x04 if lang == "zh" else 0x09  # 中文和英文的主语言 ID
         voices = voice.GetVoices()  # late-binding 下必须显式调用
         for i in range(voices.Count):
-            desc = voices.Item(i).GetDescription() or ""
-            if wanted in desc.lower():
-                voice.Voice = voices.Item(i)
-                return
+            token = voices.Item(i)
+            try:
+                languages = token.GetAttribute("Language").split(";")
+                if any((int(value, 16) & 0x3FF) == wanted for value in languages):
+                    voice.Voice = token
+                    return
+            except Exception:
+                continue  # 有些语音未提供 Language 属性
     except Exception:
         pass

@@ -860,6 +860,9 @@ class SettingsDialog(QDialog):
         preset = PROVIDER_PRESETS.get(key)
         if not preset:
             return
+        # 换服务时清空表单中的旧 Key，避免测试连接时把它发给新服务。
+        if self.ed_base_url.text().strip().rstrip("/") != preset["base_url"].rstrip("/"):
+            self.ed_api_key.clear()
         self.ed_base_url.setText(preset["base_url"])
         self.cb_model.clear()
         self.cb_model.addItems(preset["models"] or [])
@@ -879,6 +882,8 @@ class SettingsDialog(QDialog):
         preset = PROVIDER_PRESETS.get(self.cb_fb_preset.currentData())
         if not preset:
             return
+        if self.ed_fb_url.text().strip().rstrip("/") != preset["base_url"].rstrip("/"):
+            self.ed_fb_key.clear()
         self.ed_fb_url.setText(preset["base_url"])
         self.cb_fb_model.clear()
         self.cb_fb_model.addItems(preset["models"] or [])

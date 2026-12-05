@@ -26,6 +26,15 @@ PROVIDER_PRESETS: dict[str, dict[str, Any]] = {
         "free": True,
         "needs_proxy": False,
     },
+    "agnes": {
+        "label": "Agnes AI · 3.0 Flash（当前免费）",
+        "base_url": "https://apihub.agnes-ai.com/v1",
+        "model": "agnes-3.0-flash",
+        "api_key_url": "https://platform.agnes-ai.com/",
+        "models": ["agnes-3.0-flash"],
+        "free": True,
+        "needs_proxy": False,
+    },
     "siliconflow": {
         "label": "硅基流动 SiliconFlow（有免费档）",
         "base_url": "https://api.siliconflow.cn/v1",

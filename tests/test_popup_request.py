@@ -69,6 +69,7 @@ def test_first_message_fits_content_and_goes_to_service_settings(popup):
     popup.show_translation("A prism splits light.", 43)
     popup.on_error("请求超时。", 43)
     assert "A prism splits light." in popup.source_label.toPlainText()
+    assert not popup.btn_speak_source.isHidden()
     assert popup.btn_settings.isHidden()
     assert not popup.btn_recover.isHidden()
     popup.show_translation("A prism splits light.", 44)
@@ -142,6 +143,29 @@ def test_configuration_hint_routes_to_the_setting_that_needs_attention(controlle
     controller.cfg["provider"]["api_key"] = ""
     assert not controller._check_configuration(image=True)
     assert controller.popup.show_message.call_args.kwargs["settings_page"] == "provider"
+
+
+def test_selected_text_can_be_read_without_translation_key(controller, qapp, monkeypatch):
+    controller.cfg["provider"]["api_key"] = ""
+    controller.capture.capture.return_value = 1
+    monkeypatch.setattr(main, "get_foreground_app", lambda: "Reader")
+    popup = TranslatePopup(lambda: controller.cfg, tts=controller.tts)
+    controller.popup = popup
+    text = "The selected text is available offline."
+    try:
+        controller.on_hotkey()
+        controller.capture.capture.assert_called_once()
+        controller.on_captured(1, text, "uia")
+
+        assert not popup.btn_speak_source.isHidden()
+        assert not popup.btn_settings.isHidden()
+        assert popup.btn_speak_trans.isHidden()
+        popup.btn_speak_source.click()
+        controller.tts.speak.assert_called_once_with(text, "en")
+        controller.translator.translate.assert_not_called()
+    finally:
+        popup.hide()
+        popup.deleteLater()
 
 
 def test_busy_capture_cannot_overwrite_source_app_or_intent(controller, monkeypatch):

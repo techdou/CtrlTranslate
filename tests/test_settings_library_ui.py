@@ -66,6 +66,33 @@ def test_custom_provider_expands_endpoint_settings(qapp):
     dialog.close()
 
 
+def test_agnes_preset_uses_its_own_key_and_keeps_zhipu_default(qapp):
+    cfg = deepcopy(DEFAULT_CONFIG)
+    cfg["provider"]["api_key"] = "zhipu-test-key"
+    cfg["provider"]["fallback"] = dict(cfg["provider"]["fallback"],
+                                      base_url=cfg["provider"]["base_url"], api_key="backup-test-key")
+    translator = Mock()
+    dialog = SettingsDialog(cfg, translator)
+    try:
+        assert dialog.cb_preset.currentData() == "zhipu"
+        for combo in (dialog.cb_preset, dialog.cb_fb_preset):
+            index = combo.findData("agnes")
+            assert index >= 0
+            assert "免费" in combo.itemText(index)
+            combo.setCurrentIndex(index)
+        assert dialog.ed_api_key.text() == dialog.ed_fb_key.text() == ""
+        assert dialog.ed_base_url.text() == dialog.ed_fb_url.text() == "https://apihub.agnes-ai.com/v1"
+        assert dialog.cb_model.currentText() == dialog.cb_fb_model.currentText() == "agnes-3.0-flash"
+        dialog.ed_api_key.setText("agnes-test-key")
+        dialog.btn_test.click()
+        assert translator.test_connection.call_args.kwargs["endpoint"] == (
+            "https://apihub.agnes-ai.com/v1", "agnes-test-key", "agnes-3.0-flash"
+        )
+        assert cfg["provider"]["api_key"] == "zhipu-test-key"
+    finally:
+        dialog.close()
+
+
 def test_configuration_shortcut_switches_existing_dialog_to_target_field(qapp):
     dialog = SettingsDialog(deepcopy(DEFAULT_CONFIG), Mock())
     dialog.show()

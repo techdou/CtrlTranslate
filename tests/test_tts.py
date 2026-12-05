@@ -86,19 +86,71 @@ def qapp():
     yield app
 
 
-def test_stop_invalidates_queued_playback(qapp, monkeypatch):
+def test_stop_invalidates_queued_playback(qapp):
+    import threading
+    from app.core.tts import TTSService
+
+    svc = TTSService(lambda: {})
+    job = svc._job = threading.Event()
+    assert svc._player is None
+    worker = threading.Thread(target=svc.play_requested.emit, args=("any.mp3", 1.0, job))
+    worker.start()
+    worker.join()
+    svc.stop()
+    qapp.processEvents()
+    assert job.is_set()
+    assert svc._player is None
+
+
+def test_file_playback_initializes_once_on_gui_thread(qapp, monkeypatch):
     import threading
     from unittest.mock import Mock
     from app.core.tts import TTSService
 
     svc = TTSService(lambda: {})
-    job = svc._job = threading.Event()
-    playback = Mock()
-    monkeypatch.setattr(svc._player, "play", playback)
+    player = Mock()
+    creation_threads = []
+
+    def create_player():
+        creation_threads.append(threading.get_ident())
+        return player
+
+    monkeypatch.setattr(svc, "_create_player", create_player)
+    for path in ("first.mp3", "second.mp3"):
+        job = svc._job = threading.Event()
+        worker = threading.Thread(target=svc.play_requested.emit, args=(path, 0.7, job))
+        worker.start()
+        worker.join()
+        qapp.processEvents()
+        assert player.setSource.call_args.args[0].fileName() == path
+        svc.stop()
+
+    assert creation_threads == [threading.get_ident()]
+    assert player.play.call_count == 2
+    player.audioOutput().setVolume.assert_called_with(0.7)
+
+
+def test_failed_player_initialization_reports_error_and_can_retry(qapp, monkeypatch):
+    import threading
+    from unittest.mock import Mock
+    from app.core.tts import TTSService
+
+    svc = TTSService(lambda: {})
+    player = Mock()
+    monkeypatch.setattr(svc, "_create_player", Mock(side_effect=[RuntimeError("no audio backend"), player]))
+    states = []
+    svc.state_changed.connect(states.append)
+
+    first_job = svc._job = threading.Event()
+    svc._play_file("first.mp3", 1.0, first_job)
+    assert svc._player is None
+    assert states[-1].startswith("error:")
+
     svc.stop()
-    svc._play_file("any.mp3", 1.0, job)
-    assert job.is_set()
-    playback.assert_not_called()
+    next_job = svc._job = threading.Event()
+    svc._play_file("second.mp3", 1.0, next_job)
+    assert svc._player is player
+    player.play.assert_called_once()
 
 
 def test_speak_passes_global_proxy(qapp, monkeypatch):
@@ -112,6 +164,46 @@ def test_speak_passes_global_proxy(qapp, monkeypatch):
     assert svc.speak("example")
     assert constructor.call_args.kwargs["args"][2] == cfg["network"]["proxy"]
     svc.stop()
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_online_failure_waits_for_queued_sapi_speech(qapp, monkeypatch, cancel):
+    import threading
+    from types import SimpleNamespace
+    from unittest.mock import Mock, call
+
+    import win32com.client
+    from app.core import tts
+
+    svc = tts.TTSService(lambda: {})
+    job = svc._job = threading.Event()
+    voice = Mock(Status=SimpleNamespace(RunningState=0))
+    english = Mock()
+    english.GetDescription.return_value = "Microsoft Zira Desktop"
+    english.GetAttribute.return_value = "409;9"
+    chinese = Mock()
+    chinese.GetDescription.return_value = "Microsoft Huihui Desktop"
+    chinese.GetAttribute.return_value = "804"
+    voice.GetVoices.return_value = SimpleNamespace(Count=2, Item=[chinese, english].__getitem__)
+    monkeypatch.setattr(win32com.client, "Dispatch", Mock(return_value=voice))
+    monkeypatch.setattr(svc, "_edge_synth", Mock(return_value=False))
+    states = []
+    svc.state_changed.connect(states.append)
+
+    def wait_until_done(_timeout):
+        if cancel:
+            job.set()
+        return voice.WaitUntilDone.call_count == 2
+
+    voice.WaitUntilDone.side_effect = wait_until_done
+    svc._run("Hello.", {"engine": "auto", "voice_en": "en-US-AriaNeural"}, "", job)
+
+    svc._edge_synth.assert_called_once()
+    assert svc._player is None
+    assert voice.Voice is english
+    assert voice.Speak.call_args_list == ([call("Hello.", 17), call("", 19)] if cancel else [call("Hello.", 17)])
+    assert voice.WaitUntilDone.call_args_list == [call(50)] * (1 if cancel else 2)
+    assert states == (["playing"] if cancel else ["playing", "idle"])
 
 
 def test_cleanup_tts_cache_deletes_oldest_beyond_cap(monkeypatch, tmp_path):

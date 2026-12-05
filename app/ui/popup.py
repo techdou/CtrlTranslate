@@ -573,7 +573,7 @@ class TranslatePopup(QWidget):
         self._start_auto_close(cfg)
 
     def show_message(self, message: str, error: bool = True, keep_context: bool = False,
-                     settings_page: str = "") -> None:
+                     settings_page: str = "", *, source: str = "") -> None:
         p = self._p
         if keep_context:
             self._task_id = -1
@@ -589,7 +589,9 @@ class TranslatePopup(QWidget):
         self._terms_timer.stop()
         self._placeholder_active = False
         self._message_active = True
-        if not keep_context:
+        if source:
+            self._set_source_preview(source, "原文")
+        elif not keep_context:
             self.source_label.setPlainText("")
             self.source_label.hide()
             self._head_spacer.show()
@@ -603,7 +605,8 @@ class TranslatePopup(QWidget):
             self._status_fade.stop()
         self._status_timer.stop()
         self.status_label.hide()
-        for b in (self.btn_speak_source, self.btn_speak_trans, self.btn_star, self.btn_copy, self.btn_retry):
+        self.btn_speak_source.setVisible(bool(self._source) and self._cfg_getter().get("tts", {}).get("enabled", True))
+        for b in (self.btn_speak_trans, self.btn_star, self.btn_copy, self.btn_retry):
             b.setVisible(False)
         self._actions.setContentsMargins(RESULT_PADDING_X + int(self.result_view.document().documentMargin()), 0, 0, 0)
         self._settings_page = settings_page
