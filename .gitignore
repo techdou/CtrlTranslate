@@ -2,6 +2,7 @@
 .env
 .env.*
 *.env
+*.env.*
 .envrc
 secrets*
 credentials*
@@ -53,6 +54,11 @@ continue/
 .roo/
 .aws/
 .ssh/
+.gnupg/
+.kube/
+.docker/
+.netrc
+_netrc
 .v2c/
 .video_agent/
 .github-bridge.json
@@ -61,6 +67,13 @@ continue/
 # 内部文档、草稿和归档
 *.md
 !/README.md
+*.doc
+*.docx
+*.pdf
+*.ppt
+*.pptx
+*.xls
+*.xlsx
 docs/
 drafts/
 notes/
@@ -71,6 +84,7 @@ dev-notes/
 archive/
 .archive/
 .research/
+*-concept.png
 
 # Python、前端缓存、构建和发布目录
 __pycache__/
@@ -79,6 +93,9 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
+.tox/
+.nox/
+.ipynb_checkpoints/
 .venv/
 venv/
 .coverage
@@ -98,6 +115,8 @@ release_out/
 # 本机日志、临时文件和系统元数据
 *.log
 *.tmp
+*.bak
+*.orig
 *~
 @AutomationLog.txt
 Thumbs.db

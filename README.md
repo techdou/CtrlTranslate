@@ -32,7 +32,7 @@ CtrlTranslate 是 Windows 桌面翻译工具。选中网页或文献中的文字
 
 ## 数据与网络
 
-- 应用配置、历史、生词本和缓存位于 `~/.ctrltrans/`。关闭「保存历史」后也会暂停记录翻译缓存。
+- 应用配置、历史、生词本和缓存位于 `%USERPROFILE%\.ctrltrans\`。API Key 保存在本机配置中。分享排障材料前，请移除 API Key、WebDAV 凭据和历史内容。关闭「保存历史」后也会暂停记录翻译缓存。
 - 选中文字或截图会发送给你配置的翻译服务。启用备用服务时，主服务失败后可能向备用服务发送同一文本。使用在线朗读时，文本会发送给所选语音服务。
 - 可以手动将历史和生词本备份到自己的 WebDAV 地址。恢复会合并记录，重复项会跳过。
 - 优先通过 Windows 界面自动化读取选区。模拟复制作为备用取词方式，支持恢复 Unicode 文本、常用位图和文件列表等标准剪贴板格式。
@@ -64,18 +64,20 @@ $env:QT_QPA_PLATFORM = 'offscreen'
 | 路径 | 用途 |
 | --- | --- |
 | `app/` | 翻译、取词、快捷键、数据和桌面界面 |
-| `assets/` | 应用图标与公开截图 |
+| `assets/` | SVG 标志母版、应用图标与公开截图 |
 | `installer/` | Inno Setup 安装器脚本 |
 | `scripts/` 和 `tests/` | 构建验证、开发辅助和回归测试 |
 | `site/` | GitHub Pages 的静态站点 |
 
 ## 构建与发布
 
-在 .venv 中安装 PyInstaller 后运行 `build.bat`。主程序位于 `dist/CtrlTranslate/`。当 Inno Setup 的 `ISCC.exe` 可用时，脚本同时将安装包放进 `dist/installer/`。
+修改 `assets/ctrltranslate-logo.svg` 后，运行 `.\.venv\Scripts\python.exe scripts/gen_icon.py`，同步更新应用、安装器和网站使用的图标。
+
+在 `.venv` 中安装 PyInstaller 后运行 `.\build.bat`。主程序位于 `dist/CtrlTranslate/`。将 Inno Setup 的 `ISCC.exe` 加入 `PATH` 后，脚本还会在 `dist/installer/` 生成安装包。
 
 GitHub Actions 在 main 更新和拉取请求上运行 Windows 测试，并验证打包程序可以启动。推送与 `app/__init__.py` 版本相符的标签后，发版流程会再跑一轮测试，将安装包和便携版发布到该标签的 Release。修改 `site/` 会触发 GitHub Pages 部署。
 
-当前发布为 **v1.7.1**。本版加入弹窗字形与字号实时预览，统一功能图标和快捷键提示，并改进首次配置、失败恢复和历史搜索。完整变化见 [发布记录](https://github.com/techdou/CtrlTranslate/releases)。
+各版本的变化见 [发布记录](https://github.com/techdou/CtrlTranslate/releases)。
 
 如发行资产带签名，Windows 的「数字签名」属性可查看签发者。发版工作流支持启用 SignPath 签名。
 
