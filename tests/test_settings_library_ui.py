@@ -66,6 +66,46 @@ def test_custom_provider_expands_endpoint_settings(qapp):
     dialog.close()
 
 
+def test_thinking_controls_follow_the_model_and_persist(qapp, tmp_path):
+    translator = Mock()
+    dialog = SettingsDialog(deepcopy(DEFAULT_CONFIG), translator)
+    dialog.show()
+    assert not dialog.ck_thinking.isEnabled()
+    assert not dialog.ck_thinking.isChecked()
+
+    dialog.cb_preset.setCurrentIndex(dialog.cb_preset.findData("deepseek"))
+    assert dialog.ck_thinking.isEnabled() and dialog.ck_thinking.isVisible()
+    assert not dialog.cb_thinking_effort.isEnabled()
+    dialog.ck_thinking.setFocus()
+    QTest.keyClick(dialog.ck_thinking, Qt.Key.Key_Space)
+    assert dialog.ck_thinking.isChecked()
+    assert dialog.cb_thinking_effort.isEnabled()
+    dialog.cb_thinking_effort.setCurrentIndex(dialog.cb_thinking_effort.findData("max"))
+    dialog.btn_test.click()
+    assert translator.test_connection.call_args.kwargs["thinking_enabled"] is True
+    assert translator.test_connection.call_args.kwargs["thinking_effort"] == "max"
+
+    path = tmp_path / "config.json"
+    dialog.config_saved.connect(lambda config: save_config(config, path))
+    dialog.btn_save.click()
+    reopened = SettingsDialog(load_config(path), translator)
+    try:
+        assert reopened.ck_thinking.isChecked()
+        assert reopened.cb_thinking_effort.currentData() == "max"
+        reopened.cb_preset.setCurrentIndex(reopened.cb_preset.findData("agnes"))
+        assert not reopened.ck_thinking.isEnabled()
+        reopened.ed_fb_url.setText("https://api.siliconflow.cn/v1")
+        reopened.cb_fb_model.setCurrentText("Qwen/Qwen3-8B")
+        assert not reopened.ck_thinking.isEnabled()
+        reopened.ed_fb_key.setText("fake-key")
+        assert reopened.ck_thinking.isEnabled()
+        assert reopened.cb_thinking_effort.isHidden()
+        assert "仅对备用模型生效" in reopened.lbl_thinking.text()
+    finally:
+        reopened.close()
+        dialog.close()
+
+
 def test_agnes_preset_uses_its_own_key_and_keeps_zhipu_default(qapp):
     cfg = deepcopy(DEFAULT_CONFIG)
     cfg["provider"]["api_key"] = "zhipu-test-key"

@@ -10,6 +10,7 @@ import json
 import threading
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 APP_NAME = "CtrlTranslate"
 DATA_DIR = Path.home() / ".ctrltrans"
@@ -47,11 +48,29 @@ PROVIDER_PRESETS: dict[str, dict[str, Any]] = {
     "deepseek": {
         "label": "DeepSeek（付费，低价）",
         "base_url": "https://api.deepseek.com/v1",
-        "model": "deepseek-chat",
+        "model": "deepseek-flash",
         "api_key_url": "https://platform.deepseek.com",
-        "models": ["deepseek-chat", "deepseek-reasoner"],
+        "models": ["deepseek-flash", "deepseek-v4-pro"],
         "free": False,
         "needs_proxy": False,
+    },
+    "dashscope": {
+        "label": "阿里云百炼 · 通义千问",
+        "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "model": "qwen3.6-flash",
+        "api_key_url": "https://bailian.console.aliyun.com/",
+        "models": ["qwen3.6-flash", "qwen3.6-plus", "qwen4-max"],
+        "free": False,
+        "needs_proxy": False,
+    },
+    "openai": {
+        "label": "OpenAI · GPT（付费）",
+        "base_url": "https://api.openai.com/v1",
+        "model": "gpt-5.4-mini",
+        "api_key_url": "https://platform.openai.com/api-keys",
+        "models": ["gpt-5.4-mini", "gpt-5.4", "gpt-4.1-mini"],
+        "free": False,
+        "needs_proxy": True,
     },
     "openrouter": {
         "label": "OpenRouter（含 :free 模型，需代理）",
@@ -65,9 +84,9 @@ PROVIDER_PRESETS: dict[str, dict[str, Any]] = {
     "gemini": {
         "label": "Google Gemini（免费额度，需代理）",
         "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
-        "model": "gemini-2.0-flash",
+        "model": "gemini-3.5-flash-lite",
         "api_key_url": "https://aistudio.google.com",
-        "models": ["gemini-2.0-flash", "gemini-2.5-flash"],
+        "models": ["gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-2.5-flash-lite"],
         "free": True,
         "needs_proxy": True,
     },
@@ -96,6 +115,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     "translate": {
         "mode": "study",            # study=译文+术语表 / concise=仅译文
+        "thinking_enabled": False,
+        "thinking_effort": "low",
         "custom_prompt": "",        # 非空则整体覆盖内置 system prompt，含 {text} 占位符
         "max_chars": 3000,
         "timeout_s": 60,
@@ -189,6 +210,16 @@ def _normalize_config(cfg: dict) -> dict:
         for key in ("translate_study", "translate_concise", "ocr_study", "ocr_concise", "ocr_term"):
             prompts.pop(key, None)
     merged = deep_merge(DEFAULT_CONFIG, cfg)
+    translate = merged["translate"]
+    if translate["thinking_effort"] not in ("low", "high", "max"):
+        translate["thinking_effort"] = DEFAULT_CONFIG["translate"]["thinking_effort"]
+    for endpoint in (merged["provider"], merged["provider"]["fallback"]):
+        if endpoint["model"].lower() in {"deepseek-chat", "deepseek-reasoner"}:
+            try:
+                if urlsplit(endpoint["base_url"]).hostname == "api.deepseek.com":
+                    endpoint["model"] = PROVIDER_PRESETS["deepseek"]["model"]
+            except ValueError:
+                pass
     if merged["popup"]["font_style"] not in ("sans", "serif"):
         merged["popup"]["font_style"] = DEFAULT_CONFIG["popup"]["font_style"]
     return merged
