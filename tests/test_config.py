@@ -52,3 +52,23 @@ def test_legacy_web_preference_migrates_to_term_settings(tmp_path):
     assert cfg["term"]["auto_archive"] is False
     assert cfg["prompts"] == {"term": "Explain {text}"}
     assert "webai" not in cfg
+
+
+def test_legacy_deepseek_models_migrate_only_on_official_host(tmp_path):
+    path = tmp_path / "config.json"
+    path.write_text(
+        '{"provider":{"base_url":"https://api.deepseek.com/v1","model":"deepseek-reasoner",'
+        '"api_key":"kept","fallback":{"base_url":"https://api.deepseek.com","model":"deepseek-chat"}}}',
+        encoding="utf-8",
+    )
+    cfg = load_config(path)
+    assert cfg["provider"]["model"] == cfg["provider"]["fallback"]["model"] == "deepseek-flash"
+    assert cfg["provider"]["api_key"] == "kept"
+    assert cfg["translate"]["thinking_enabled"] is False
+    assert cfg["translate"]["thinking_effort"] == "low"
+    cfg["provider"].update(base_url="https://custom.invalid/v1", model="deepseek-reasoner")
+    cfg["translate"]["thinking_effort"] = "invalid"
+    save_config(cfg, path)
+    saved = load_config(path)
+    assert saved["provider"]["model"] == "deepseek-reasoner"
+    assert saved["translate"]["thinking_effort"] == "low"

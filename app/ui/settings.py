@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
 
 from app.config import PROVIDER_PRESETS
 from app.core.hotkey import format_hotkey
+from app.core.thinking import thinking_protocol
 from app.ui.icons import get_icon
 from app.ui.motion import animate
 from app.ui.theme import MOTION, RADIUS, READING_FONTS, build_qss, palette
@@ -291,6 +292,19 @@ class SettingsDialog(QDialog):
         (self.rb_study if mode == "study" else self.rb_concise).setChecked(True)
         lbl_mode_hint = _hint("学习模式输出译文 + 专业术语表；简洁模式仅输出译文")
 
+        self.ck_thinking = self._mk_toggle(self.cfg["translate"].get("thinking_enabled", False))
+        self.ck_thinking.setAccessibleName("模型思考")
+        self.cb_thinking_effort = ChevronComboBox()
+        self.cb_thinking_effort.setAccessibleName("思考强度")
+        for effort, label in (("low", "低强度"), ("high", "高强度"), ("max", "最高（DeepSeek 官方）")):
+            self.cb_thinking_effort.addItem(label, effort)
+        _select_combo(self.cb_thinking_effort, self.cfg["translate"].get("thinking_effort", "low"))
+        self.lbl_thinking = _hint("")
+        thinking_row = QHBoxLayout()
+        thinking_row.addWidget(self.ck_thinking)
+        thinking_row.addWidget(self.cb_thinking_effort)
+        thinking_row.addStretch()
+
         self.ed_prompt = QPlainTextEdit(self.cfg["translate"].get("custom_prompt", ""))
         self.ed_prompt.setPlaceholderText("留空使用内置 prompt；可自定义，用 {text} 代表原文")
         self.ed_prompt.setFixedHeight(72)
@@ -358,6 +372,10 @@ class SettingsDialog(QDialog):
         main_card.addRow("", self.key_link)
         main_card.addRow("", _wrap_h(test_row))
 
+        thinking_card = self._card(vbox)
+        thinking_card.addRow("模型思考", _wrap_h(thinking_row))
+        thinking_card.addRow(self.lbl_thinking)
+
         mode_card = self._card(vbox, "译文内容")
         mode_card.addRow(self.rb_study)
         mode_card.addRow(self.rb_concise)
@@ -406,10 +424,47 @@ class SettingsDialog(QDialog):
         self._sync_key_link()
         self.cb_preset.currentIndexChanged.connect(self._on_preset_changed)
         for signal in (self.ed_api_key.textChanged, self.ed_base_url.textChanged,
-                       self.cb_model.currentTextChanged, self.ed_proxy.textChanged):
+                       self.cb_model.currentTextChanged, self.ed_proxy.textChanged,
+                       self.ck_thinking.toggled, self.cb_thinking_effort.currentIndexChanged):
             signal.connect(self.lbl_test.clear)
+        for signal in (self.ed_fb_key.textChanged, self.ed_fb_url.textChanged,
+                       self.cb_fb_model.currentTextChanged, self.ed_proxy.textChanged,
+                       self.ck_thinking.toggled, self.cb_thinking_effort.currentIndexChanged):
+            signal.connect(self.lbl_fb_test.clear)
+        for signal in (self.ed_base_url.textChanged, self.cb_model.currentTextChanged,
+                       self.ed_fb_url.textChanged, self.cb_fb_model.currentTextChanged,
+                       self.ed_fb_key.textChanged, self.ck_thinking.toggled,
+                       self.cb_thinking_effort.currentIndexChanged):
+            signal.connect(self._sync_thinking_controls)
+        self._sync_thinking_controls()
         vbox.addStretch(1)
         return _scroll(page)
+
+    def _sync_thinking_controls(self) -> None:
+        primary = thinking_protocol(self.ed_base_url.text().strip(), self.cb_model.currentText().strip())
+        fb_url = self.ed_fb_url.text().strip()
+        fb_model = self.cb_fb_model.currentText().strip()
+        has_fallback = bool(fb_url and fb_model and self.ed_fb_key.text().strip())
+        fallback = thinking_protocol(fb_url, fb_model) if has_fallback else ""
+        protocols = {primary, fallback}
+        available = bool(primary or fallback)
+        has_effort = bool(protocols & {"deepseek", "effort", "openai"})
+        enabled = self.ck_thinking.isChecked()
+        self.ck_thinking.setEnabled(available)
+        self.cb_thinking_effort.setVisible(has_effort)
+        self.cb_thinking_effort.setEnabled(enabled and has_effort)
+        if not available:
+            hint = "当前翻译模型的思考模式由服务商决定。"
+        elif not primary:
+            hint = "仅对备用模型生效。主模型的思考模式由服务商决定。"
+        elif has_fallback and not fallback:
+            hint = "仅对主模型生效。备用模型的思考模式由服务商决定。"
+        else:
+            hint = "保存后应用于支持的翻译模型。" if enabled else "默认关闭。开启后需保存。"
+        if enabled and self.cb_thinking_effort.currentData() == "max":
+            if protocols & {"effort", "openai"}:
+                hint += " 其他可调强度的模型使用高档。"
+        self.lbl_thinking.setText(hint)
 
     def _page_tts(self) -> QWidget:
         t = self.cfg["tts"]
@@ -899,16 +954,19 @@ class SettingsDialog(QDialog):
         self.btn_fb_test.setEnabled(False)
 
         def ok(msg):
-            self.lbl_fb_test.setText(msg)
-            self.lbl_fb_test.setStyleSheet(f"color: {palette(self.cfg['popup']['theme'])['accent']}")
+            if self.lbl_fb_test.text():
+                self._set_result_label(self.lbl_fb_test, msg, True)
             self.btn_fb_test.setEnabled(True)
 
         def fail(msg):
-            self.lbl_fb_test.setText(msg)
-            self.lbl_fb_test.setStyleSheet(f"color: {palette(self.cfg['popup']['theme'])['error']}")
+            if self.lbl_fb_test.text():
+                self._set_result_label(self.lbl_fb_test, msg, False)
             self.btn_fb_test.setEnabled(True)
 
-        self._translator.test_connection(ok, fail, endpoint=endpoint, proxy=self.ed_proxy.text().strip())
+        self._translator.test_connection(
+            ok, fail, endpoint=endpoint, proxy=self.ed_proxy.text().strip(),
+            thinking_enabled=self.ck_thinking.isChecked(), thinking_effort=self.cb_thinking_effort.currentData(),
+        )
 
     def _test_connection(self) -> None:
         # 用表单当前值测试（未保存的 Key/模型也要能测），与备用测试同一通道
@@ -928,7 +986,9 @@ class SettingsDialog(QDialog):
 
         self._translator.test_connection(
             lambda msg: finish(msg, True), lambda msg: finish(msg, False),
-            endpoint=endpoint, proxy=self.ed_proxy.text().strip())
+            endpoint=endpoint, proxy=self.ed_proxy.text().strip(),
+            thinking_enabled=self.ck_thinking.isChecked(), thinking_effort=self.cb_thinking_effort.currentData(),
+        )
 
     def _open_data_dir(self) -> None:
         from PySide6.QtGui import QDesktopServices
@@ -952,6 +1012,8 @@ class SettingsDialog(QDialog):
         }
 
         cfg["translate"]["mode"] = "study" if self.rb_study.isChecked() else "concise"
+        cfg["translate"]["thinking_enabled"] = self.ck_thinking.isChecked()
+        cfg["translate"]["thinking_effort"] = self.cb_thinking_effort.currentData()
         cfg["translate"]["custom_prompt"] = self.ed_prompt.toPlainText().strip()
         cfg["translate"]["max_chars"] = self.sp_max_chars.value()
         cfg["translate"]["timeout_s"] = self.sp_timeout.value()

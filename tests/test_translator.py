@@ -96,6 +96,12 @@ class _Stream:
             raise StopIteration
         return next(self._it)
 
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        self.close()
+
     def close(self):
         self.closed = True
         if self._close_hook:
@@ -491,7 +497,7 @@ def test_canceled_primary_does_not_start_fallback(qapp, monkeypatch):
     cfg["provider"]["fallback"] = {"base_url": "https://backup.invalid", "api_key": "test", "model": "fallback"}
     engine = translator.Translator(lambda: cfg)
 
-    def cancel(*_args):
+    def cancel(*_args, **_kwargs):
         engine.cancel_all()
         raise translator._TaskCancelled
 
@@ -509,3 +515,106 @@ def test_cache_namespaces_provider_and_raw_message():
     changed["provider"]["base_url"] = "https://different.invalid"
     assert cache_key(changed, "same") != cache_key(CFG, "same")
     assert cache_key(CFG, "same", raw=True) != cache_key(CFG, "same")
+
+
+@pytest.mark.parametrize(("url", "model", "off", "high"), [
+    ("https://api.deepseek.com/v1", "deepseek-flash",
+     {"extra_body": {"thinking": {"type": "disabled"}}},
+     {"extra_body": {"thinking": {"type": "enabled"}}, "reasoning_effort": "high"}),
+    ("https://open.bigmodel.cn/api/paas/v4", "glm-4.5-flash",
+     {"extra_body": {"thinking": {"type": "disabled"}}}, {"extra_body": {"thinking": {"type": "enabled"}}}),
+    ("https://api.siliconflow.cn/v1", "Qwen/Qwen3-8B",
+     {"extra_body": {"enable_thinking": False}}, {"extra_body": {"enable_thinking": True}}),
+    ("https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen3.6-flash",
+     {"reasoning_effort": "none"}, {"reasoning_effort": "high"}),
+    ("https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen3.6-plus",
+     {"extra_body": {"enable_thinking": False}}, {"extra_body": {"enable_thinking": True}}),
+    ("https://openrouter.ai/api/v1", "deepseek/deepseek-v4.1-flash",
+     {"extra_body": {"reasoning": {"enabled": False}}}, {"extra_body": {"reasoning": {"enabled": True}}}),
+    ("https://generativelanguage.googleapis.com/v1beta/openai/", "gemini-2.5-flash-lite",
+     {"reasoning_effort": "none"}, {"reasoning_effort": "high"}),
+    ("https://api.openai.com/v1", "gpt-5.4-mini",
+     {"reasoning_effort": "none"}, {"reasoning_effort": "high"}),
+    ("https://relay.invalid/v1", "deepseek-flash", {}, {}),
+    ("https://api.deepseek.com.relay.invalid/v1", "deepseek-flash", {}, {}),
+    ("https://open.bigmodel.cn/api/paas/v4", "glm-5.3-flash", {}, {}),
+    ("https://open.bigmodel.cn/api/paas/v4", "glm-4-flash-250414", {}, {}),
+    ("https://api.siliconflow.cn/v1", "deepseek-ai/DeepSeek-R1", {}, {}),
+    ("https://openrouter.ai/api/v1", "deepseek/deepseek-r1", {}, {}),
+    ("https://generativelanguage.googleapis.com/v1beta/openai/", "gemini-2.5-pro", {}, {}),
+    ("https://generativelanguage.googleapis.com/v1beta/openai/", "gemini-2.5-flash", {}, {}),
+    ("https://api.openai.com/v1", "gpt-5-mini", {}, {}),
+])
+def test_thinking_request_parameters(url, model, off, high):
+    from app.core.thinking import thinking_options, thinking_protocol
+
+    protocol = thinking_protocol(url, model)
+    assert thinking_options(protocol, False, "high") == off
+    assert thinking_options(protocol, True, "high") == high
+
+
+def test_thinking_applies_to_fallback_using_its_own_protocol(qapp, monkeypatch):
+    from copy import deepcopy
+    from app.core import translator
+
+    cfg = deepcopy(CFG)
+    cfg["provider"].update(base_url="https://api.openai.com/v1", model="gpt-5.4-mini")
+    cfg["provider"]["fallback"] = {
+        "base_url": "https://api.siliconflow.cn/v1", "api_key": "backup", "model": "Qwen/Qwen3-8B",
+    }
+    cfg["translate"].update(thinking_enabled=True, thinking_effort="max")
+    primary = _Client(lambda: _raise(_conn_error("connection error")))
+    fallback = _Client(lambda: _Stream([_Event("译文")]))
+    monkeypatch.setattr(translator, "_make_client", mock.Mock(side_effect=[primary, fallback]))
+    engine = Translator(lambda: cfg)
+    results = []
+    engine.finished.connect(lambda text, task_id: results.append(text))
+    engine._run("text", 0, raw=True)
+    assert results == ["译文"]
+    primary_request, = primary.chat.completions.calls
+    fallback_request, = fallback.chat.completions.calls
+    assert primary_request["reasoning_effort"] == "high"
+    assert "temperature" not in primary_request
+    assert fallback_request["extra_body"] == {"enable_thinking": True}
+
+
+def test_thinking_changes_cache_only_when_the_request_changes():
+    from copy import deepcopy
+    from app.core.translator import cache_key
+
+    cfg = deepcopy(CFG)
+    cfg["provider"].update(base_url="https://api.deepseek.com/v1", model="deepseek-flash")
+    off = cache_key(cfg, "text")
+    cfg["translate"]["thinking_effort"] = "max"
+    assert cache_key(cfg, "text") == off
+    cfg["translate"]["thinking_enabled"] = True
+    maximum = cache_key(cfg, "text")
+    assert maximum != off
+    cfg["translate"]["thinking_effort"] = "low"
+    assert cache_key(cfg, "text") != maximum
+    cfg = deepcopy(CFG)
+    unmanaged = cache_key(cfg, "text")
+    cfg["translate"]["thinking_enabled"] = True
+    assert cache_key(cfg, "text") == unmanaged
+
+
+def test_connection_checks_unsaved_thinking_setting_with_streaming(qapp, monkeypatch):
+    from app.core import translator
+
+    reasoning = _Event(None)
+    reasoning.choices[0].delta.reasoning_content = "ignored"
+    stream = _Stream([reasoning, _Event("ok")])
+    client = _Client(lambda: stream)
+    monkeypatch.setattr(translator, "_make_client", lambda *args, **kwargs: client)
+    engine = Translator(lambda: CFG)
+    ok, fail = mock.Mock(), mock.Mock()
+    engine.test_connection(ok, fail, ("https://api.deepseek.com/v1", "test", "deepseek-flash"),
+                           thinking_enabled=True, thinking_effort="max")
+    assert _spin(qapp, lambda: ok.called or fail.called)
+    ok.assert_called_once_with("连通正常（模型返回：ok）")
+    fail.assert_not_called()
+    request, = client.chat.completions.calls
+    assert request["stream"] is True
+    assert request["extra_body"] == {"thinking": {"type": "enabled"}}
+    assert request["reasoning_effort"] == "max"
+    assert stream.closed

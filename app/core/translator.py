@@ -14,6 +14,7 @@ import threading
 from PySide6.QtCore import QObject, Signal
 
 from app.config import get_proxy, resolve_endpoint, resolve_fallback, resolve_vision_endpoint
+from app.core.thinking import thinking_options, thinking_protocol
 
 logger = logging.getLogger("ctrltrans.translator")
 
@@ -79,6 +80,13 @@ def configuration_error(cfg: dict, *, image: bool = False) -> str | None:
     return None
 
 
+def _thinking_options(cfg: dict, endpoint: tuple[str, str, str]) -> dict:
+    translate = cfg.get("translate", {})
+    return thinking_options(thinking_protocol(endpoint[0], endpoint[2]),
+                            translate.get("thinking_enabled", False),
+                            translate.get("thinking_effort", "low"))
+
+
 def cache_key(cfg: dict, text: str, *, raw: bool = False) -> str:
     """Cache the result for the actual request and its configured services."""
     import hashlib
@@ -87,7 +95,11 @@ def cache_key(cfg: dict, text: str, *, raw: bool = False) -> str:
     messages = [{"role": "user", "content": text}] if raw else build_messages(cfg, text)
     endpoints = [resolve_endpoint(cfg), resolve_fallback(cfg)]
     provider_models = [(url, model) for url, _, model in endpoints]
-    key = json.dumps([provider_models, messages], ensure_ascii=False)
+    parts = [provider_models, messages]
+    thinking = [_thinking_options(cfg, endpoint) for endpoint in endpoints]
+    if any(thinking):
+        parts.append(thinking)
+    key = json.dumps(parts, ensure_ascii=False)
     return hashlib.sha256(key.encode("utf-8")).hexdigest()
 
 
@@ -177,10 +189,13 @@ class Translator(QObject):
             self._task += 1
 
     def test_connection(self, on_ok, on_fail, endpoint: tuple[str, str, str] | None = None,
-                        *, proxy: str | None = None) -> None:
+                        *, proxy: str | None = None, thinking_enabled: bool | None = None,
+                        thinking_effort: str | None = None) -> None:
         """设置界面用：发一条 mini 请求验证 endpoint（None = 已保存的主服务）。
         结果经 test_result 信号在主线程执行回调（UI 安全）。"""
-        threading.Thread(target=self._test_run, args=(on_ok, on_fail, endpoint, proxy), daemon=True).start()
+        threading.Thread(target=self._test_run,
+                         args=(on_ok, on_fail, endpoint, proxy, thinking_enabled, thinking_effort),
+                         daemon=True).start()
 
     @staticmethod
     def _dispatch_test_result(callback, message: str, ok: bool) -> None:
@@ -197,7 +212,8 @@ class Translator(QObject):
             raise _TaskCancelled
 
     def _stream_once(self, endpoint: tuple[str, str, str], messages: list[dict],
-                     timeout: float, task_id: int, proxy: str = "", *, emit_chunks: bool = True) -> str:
+                     timeout: float, task_id: int, proxy: str = "", *, emit_chunks: bool = True,
+                     thinking: dict | None = None) -> str:
         """对给定服务做一次完整流式请求；成功返回全文。
 
         任务被作废时抛 _TaskCancelled；请求/流读取失败抛原始异常（由调用方
@@ -206,10 +222,17 @@ class Translator(QObject):
         self._check_active(task_id)
         client = _make_client(endpoint, timeout, max_retries=1, proxy=proxy)
         self._check_active(task_id)
-        _base, _key, model = endpoint
+        base_url, _, model = endpoint
+        options = {"temperature": 0.3}
+        # GPT 只在关闭思考时接受 temperature。
+        if (thinking or {}).get("reasoning_effort") not in (None, "none") and (
+            thinking_protocol(base_url, model) == "openai"
+        ):
+            options.clear()
+        options.update(thinking or {})
         try:
             stream = client.chat.completions.create(
-                model=model, messages=messages, stream=True, temperature=0.3,
+                model=model, messages=messages, stream=True, **options,
             )
         except Exception as e:
             if self._expired(task_id):
@@ -287,7 +310,8 @@ class Translator(QObject):
         proxy = get_proxy(cfg)
 
         try:
-            result = self._stream_once(primary, messages, timeout, task_id, proxy)
+            result = self._stream_once(primary, messages, timeout, task_id, proxy,
+                                       thinking=_thinking_options(cfg, primary))
         except _TaskCancelled:
             raise
         except Exception as e:
@@ -306,7 +330,8 @@ class Translator(QObject):
         self._check_active(task_id)
         self.fallback_started.emit(task_id)
         try:
-            result = self._stream_once(fb, messages, timeout, task_id, proxy)
+            result = self._stream_once(fb, messages, timeout, task_id, proxy,
+                                       thinking=_thinking_options(cfg, fb))
         except _TaskCancelled:
             raise
         except Exception as e:
@@ -367,25 +392,43 @@ class Translator(QObject):
             self._run_inner(ocr_text, task_id, use_cache=use_cache)
 
     def _test_run(self, on_ok, on_fail, endpoint: tuple[str, str, str] | None,
-                  proxy: str | None = None) -> None:
+                  proxy: str | None = None, thinking_enabled: bool | None = None,
+                  thinking_effort: str | None = None) -> None:
         base_url = ""
         try:
+            cfg = self._cfg_getter()
             if endpoint is None:
-                endpoint = resolve_endpoint(self._cfg_getter())
+                endpoint = resolve_endpoint(cfg)
             base_url, api_key, model = endpoint
             if not base_url or not model:
                 raise ValueError("API 地址 / 模型未填写")
             if not api_key:
                 raise ValueError("API Key 为空")
             if proxy is None:
-                proxy = get_proxy(self._cfg_getter())
+                proxy = get_proxy(cfg)
             client = _make_client(endpoint, 20, 0, proxy=proxy)
-            resp = client.chat.completions.create(
-                model=model,
-                messages=[{"role": "user", "content": "Reply with the single word: ok"}],
-                max_tokens=8,
+            translate = cfg.get("translate", {})
+            options = thinking_options(
+                thinking_protocol(base_url, model),
+                translate.get("thinking_enabled", False) if thinking_enabled is None else thinking_enabled,
+                thinking_effort or translate.get("thinking_effort", "low"),
             )
-            answer = (resp.choices[0].message.content or "").strip()
+            messages = [{"role": "user", "content": "Reply with the single word: ok"}]
+            if options:
+                # 部分服务只在流式请求中支持思考。等到首段正文后就关闭探测流。
+                answer = ""
+                with client.chat.completions.create(model=model, messages=messages,
+                                                    stream=True, **options) as stream:
+                    for event in stream:
+                        if event.choices:
+                            answer = (event.choices[0].delta.content or "").strip()
+                            if answer:
+                                break
+                if not answer:
+                    raise ValueError("服务未返回可用正文")
+            else:
+                resp = client.chat.completions.create(model=model, messages=messages, max_tokens=8)
+                answer = (resp.choices[0].message.content or "").strip()
             self.test_result.emit(on_ok, f"连通正常（模型返回：{answer[:20]}）", True)
         except Exception as e:
             self.test_result.emit(on_fail, self._friendly_error(e, base_url), False)
