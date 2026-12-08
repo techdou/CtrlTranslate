@@ -603,7 +603,10 @@ def test_connection_checks_explicit_thinking_settings_without_reading_saved_conf
 
     reasoning = _Event(None)
     reasoning.choices[0].delta.reasoning_content = "ignored"
-    stream = _Stream([reasoning, _Event("o"), _Event("k")])
+    next_event = mock.Mock(side_effect=[
+        reasoning, _Event("o"), AssertionError("probe read beyond the first text segment"),
+    ])
+    stream = _Stream(iter(next_event, None))
     client = _Client(lambda: stream)
     monkeypatch.setattr(translator, "_make_client", lambda *args, **kwargs: client)
     getter = mock.Mock(side_effect=RuntimeError("saved config unavailable"))
@@ -619,6 +622,7 @@ def test_connection_checks_explicit_thinking_settings_without_reading_saved_conf
     assert request["stream"] is True
     assert request["extra_body"] == {"thinking": {"type": "enabled"}}
     assert request["reasoning_effort"] == "max"
+    assert next_event.call_count == 2
     assert stream.closed
 
 
@@ -637,4 +641,5 @@ def test_connection_uses_saved_thinking_settings_as_defaults(qapp, monkeypatch):
     assert _spin(qapp, lambda: ok.called or fail.called)
     fail.assert_not_called()
     request, = client.chat.completions.calls
+    assert request["extra_body"] == {"thinking": {"type": "enabled"}}
     assert request["reasoning_effort"] == "high"
