@@ -598,23 +598,48 @@ def test_thinking_changes_cache_only_when_the_request_changes():
     assert cache_key(cfg, "text") == unmanaged
 
 
-def test_connection_checks_unsaved_thinking_setting_with_streaming(qapp, monkeypatch):
+def test_connection_checks_explicit_thinking_settings_without_reading_saved_config(qapp, monkeypatch):
     from app.core import translator
 
     reasoning = _Event(None)
     reasoning.choices[0].delta.reasoning_content = "ignored"
-    stream = _Stream([reasoning, _Event("ok")])
+    next_event = mock.Mock(side_effect=[
+        reasoning, _Event("o"), AssertionError("probe read beyond the first text segment"),
+    ])
+    stream = _Stream(iter(next_event, None))
     client = _Client(lambda: stream)
     monkeypatch.setattr(translator, "_make_client", lambda *args, **kwargs: client)
-    engine = Translator(lambda: CFG)
+    getter = mock.Mock(side_effect=RuntimeError("saved config unavailable"))
+    engine = Translator(getter)
     ok, fail = mock.Mock(), mock.Mock()
     engine.test_connection(ok, fail, ("https://api.deepseek.com/v1", "test", "deepseek-flash"),
-                           thinking_enabled=True, thinking_effort="max")
+                           proxy="", thinking_enabled=True, thinking_effort="max")
     assert _spin(qapp, lambda: ok.called or fail.called)
-    ok.assert_called_once_with("连通正常（模型返回：ok）")
+    ok.assert_called_once_with("连通正常（已收到模型回复）")
     fail.assert_not_called()
+    getter.assert_not_called()
     request, = client.chat.completions.calls
     assert request["stream"] is True
     assert request["extra_body"] == {"thinking": {"type": "enabled"}}
     assert request["reasoning_effort"] == "max"
+    assert next_event.call_count == 2
     assert stream.closed
+
+
+def test_connection_uses_saved_thinking_settings_as_defaults(qapp, monkeypatch):
+    from copy import deepcopy
+    from app.core import translator
+
+    cfg = deepcopy(CFG)
+    cfg["translate"].update(thinking_enabled=True, thinking_effort="high")
+    stream = _Stream([_Event("ok")])
+    client = _Client(lambda: stream)
+    monkeypatch.setattr(translator, "_make_client", lambda *args, **kwargs: client)
+    engine = Translator(lambda: cfg)
+    ok, fail = mock.Mock(), mock.Mock()
+    engine.test_connection(ok, fail, ("https://api.deepseek.com/v1", "test", "deepseek-flash"), proxy="")
+    assert _spin(qapp, lambda: ok.called or fail.called)
+    fail.assert_not_called()
+    request, = client.chat.completions.calls
+    assert request["extra_body"] == {"thinking": {"type": "enabled"}}
+    assert request["reasoning_effort"] == "high"

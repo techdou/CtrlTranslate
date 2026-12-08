@@ -396,7 +396,7 @@ class Translator(QObject):
                   thinking_effort: str | None = None) -> None:
         base_url = ""
         try:
-            cfg = self._cfg_getter()
+            cfg = self._cfg_getter() if endpoint is None or proxy is None else None
             if endpoint is None:
                 endpoint = resolve_endpoint(cfg)
             base_url, api_key, model = endpoint
@@ -407,29 +407,31 @@ class Translator(QObject):
             if proxy is None:
                 proxy = get_proxy(cfg)
             client = _make_client(endpoint, 20, 0, proxy=proxy)
-            translate = cfg.get("translate", {})
-            options = thinking_options(
-                thinking_protocol(base_url, model),
-                translate.get("thinking_enabled", False) if thinking_enabled is None else thinking_enabled,
-                thinking_effort or translate.get("thinking_effort", "low"),
-            )
+            protocol = thinking_protocol(base_url, model)
             messages = [{"role": "user", "content": "Reply with the single word: ok"}]
-            if options:
+            if protocol:
+                if cfg is None and (thinking_enabled is None or thinking_effort is None):
+                    cfg = self._cfg_getter()
+                translate = (cfg or {}).get("translate", {})
+                options = thinking_options(
+                    protocol,
+                    translate.get("thinking_enabled", False) if thinking_enabled is None else thinking_enabled,
+                    thinking_effort if thinking_effort is not None else translate.get("thinking_effort", "low"),
+                )
                 # 部分服务只在流式请求中支持思考。等到首段正文后就关闭探测流。
-                answer = ""
                 with client.chat.completions.create(model=model, messages=messages,
                                                     stream=True, **options) as stream:
                     for event in stream:
-                        if event.choices:
-                            answer = (event.choices[0].delta.content or "").strip()
-                            if answer:
-                                break
-                if not answer:
-                    raise ValueError("服务未返回可用正文")
+                        if event.choices and (event.choices[0].delta.content or "").strip():
+                            break
+                    else:
+                        raise ValueError("服务未返回可用正文")
+                result = "连通正常（已收到模型回复）"
             else:
                 resp = client.chat.completions.create(model=model, messages=messages, max_tokens=8)
                 answer = (resp.choices[0].message.content or "").strip()
-            self.test_result.emit(on_ok, f"连通正常（模型返回：{answer[:20]}）", True)
+                result = f"连通正常（模型返回：{answer[:20]}）"
+            self.test_result.emit(on_ok, result, True)
         except Exception as e:
             self.test_result.emit(on_fail, self._friendly_error(e, base_url), False)
 
